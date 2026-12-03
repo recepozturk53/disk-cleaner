@@ -1,58 +1,79 @@
 using System.Diagnostics;
 using DevDiskCleaner.Cli;
+using DevDiskCleaner.Core.Planning;
+using DevDiskCleaner.Core.Rules;
 using DevDiskCleaner.Core.Safety;
 using DevDiskCleaner.Core.Scanning;
 
-// Faz 1 çıktısı: konsol dry-run. HİÇBİR ŞEY SİLMEZ — sadece ölçer ve
-// PathGuard'ın kararını gösterir. Silme Faz 3'te gelir.
+// Faz 2 çıktısı: kural tabanlı dry-run. HİÇBİR ŞEY SİLMEZ — kuralları yükler,
+// hedefleri ölçer ve PathGuard'ın kararını gösterir. Silme Faz 3'te gelir.
 
-if (args.Length == 0 || args[0] is "-h" or "--help" or "/?")
+if (args.Any(argument => argument is "-h" or "--help" or "/?"))
 {
     Console.WriteLine("""
-        DevDiskCleaner — dry-run tarayıcı (Faz 1)
+        DevDiskCleaner — dry-run tarayıcı (Faz 2)
 
         Kullanım:
-          ddc <klasör> [<klasör> ...] [--timeout <saniye>]
+          ddc [--rules <dosya>] [--timeout <saniye>]
+          ddc --paths <klasör> [<klasör> ...] [--timeout <saniye>]
 
-        Verilen klasörleri tarar, diskte gerçekten kaplanan yeri (allocated) ölçer
-        ve her yol için PathGuard'ın silme kararını yazar.
+        Varsayılan olarak gömülü kurallar + %APPDATA%\DevDiskCleaner\rules.json
+        yüklenir, hedefler taranır ve kategori bazında raporlanır.
+        --paths verilirse kural yerine o klasörler taranır (Faz 1 davranışı).
 
         Bu sürüm hiçbir şey SİLMEZ. İptal için Ctrl+C.
         """);
     return 0;
 }
 
-var paths = new List<string>();
+string? rulesPath = null;
 TimeSpan? timeout = null;
+var explicitPaths = new List<string>();
+var readingPaths = false;
 
 for (var index = 0; index < args.Length; index++)
 {
-    if (args[index] is "--timeout" or "-t")
+    switch (args[index])
     {
-        if (index + 1 >= args.Length || !int.TryParse(args[index + 1], out var seconds) || seconds <= 0)
-        {
-            Console.Error.WriteLine("--timeout için pozitif bir saniye değeri gerekir.");
-            return 2;
-        }
+        case "--timeout" or "-t":
+            if (index + 1 >= args.Length || !int.TryParse(args[index + 1], out var seconds) || seconds <= 0)
+            {
+                Console.Error.WriteLine("--timeout için pozitif bir saniye değeri gerekir.");
+                return 2;
+            }
 
-        timeout = TimeSpan.FromSeconds(seconds);
-        index++;
-        continue;
+            timeout = TimeSpan.FromSeconds(seconds);
+            index++;
+            readingPaths = false;
+            break;
+
+        case "--rules" or "-r":
+            if (index + 1 >= args.Length)
+            {
+                Console.Error.WriteLine("--rules için bir dosya yolu gerekir.");
+                return 2;
+            }
+
+            rulesPath = args[index + 1];
+            index++;
+            readingPaths = false;
+            break;
+
+        case "--paths" or "-p":
+            readingPaths = true;
+            break;
+
+        default:
+            if (!readingPaths)
+            {
+                Console.Error.WriteLine($"Tanınmayan argüman: {args[index]}");
+                return 2;
+            }
+
+            explicitPaths.Add(Path.GetFullPath(args[index]));
+            break;
     }
-
-    paths.Add(Path.GetFullPath(args[index]));
 }
-
-if (paths.Count == 0)
-{
-    Console.Error.WriteLine("Taranacak klasör verilmedi.");
-    return 2;
-}
-
-// Kural kapsamı Faz 2'de kural dosyasından gelecek. Faz 1'de kapsam,
-// kullanıcının komut satırında verdiği köklerden oluşur.
-var guard = new PathGuard(new RuleScope(paths));
-var scanner = new DirectoryScanner(new Win32DiskUsageReader());
 
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, eventArgs) =>
@@ -66,92 +87,122 @@ Console.CancelKeyPress += (_, eventArgs) =>
 Console.WriteLine("DevDiskCleaner dry-run — hiçbir şey silinmeyecek.");
 Console.WriteLine();
 
-long totalAllocated = 0;
-long totalLogical = 0;
-var totalFiles = 0;
-var hadUnreliableResult = false;
+var ruleSet = explicitPaths.Count > 0
+    ? AdHocRules.FromPaths(explicitPaths)
+    : await RuleLoader.CreateDefault(rulesPath).LoadAsync(cancellation.Token);
 
-// Yönlendirilmiş çıktıda (dosya, boru hattı) satır üzerine yazmak anlamsızdır ve
-// günlüğü okunamaz hale getirir; o durumda ilerleme hiç basılmaz.
-var interactive = !Console.IsOutputRedirected;
-
-foreach (var path in paths)
+foreach (var issue in ruleSet.Issues)
 {
-    var stopwatch = Stopwatch.StartNew();
-    var progress = interactive ? new ConsoleProgressLine() : null;
+    Console.Error.WriteLine(issue.TargetId is null
+        ? $"kural uyarısı · {issue.Source}: {issue.Reason}"
+        : $"kural uyarısı · {issue.Source} · {issue.TargetId}: {issue.Reason}");
+}
 
-    var summary = await scanner.ScanAsync(path, progress, timeout, cancellation.Token);
-    stopwatch.Stop();
-
-    progress?.Clear();
-
-    Console.WriteLine($"{path}");
-    Console.WriteLine($"  durum        : {Describe(summary.Status)}");
-    Console.WriteLine($"  diskte       : {ByteFormatter.Format(summary.AllocatedBytes)}");
-
-    if (summary.HasSparseDiscrepancy)
-    {
-        Console.WriteLine(
-            $"  mantıksal    : {ByteFormatter.Format(summary.LogicalBytes)} "
-            + "(sparse/sıkıştırılmış dosya — kazanç fiziksel boyut kadardır)");
-    }
-
-    Console.WriteLine($"  dosya        : {summary.FileCount}");
-    Console.WriteLine($"  süre         : {stopwatch.Elapsed.TotalSeconds:0.0} sn");
-
-    if (summary.DeniedPathCount > 0)
-    {
-        Console.WriteLine($"  erişilemeyen : {summary.DeniedPathCount} yol (boyut gerçekte daha büyük)");
-    }
-
-    if (summary.SkippedReparsePointCount > 0)
-    {
-        Console.WriteLine($"  atlanan link : {summary.SkippedReparsePointCount} junction/symlink (izlenmedi)");
-    }
-
-    Console.WriteLine(guard.IsDeletable(path, out var reason)
-        ? "  silme kararı : kapsamda — Faz 3'te silinebilir"
-        : $"  silme kararı : REDDEDİLDİ — {reason}");
-
+if (ruleSet.Issues.Count > 0)
+{
     Console.WriteLine();
+}
 
-    totalAllocated += summary.AllocatedBytes;
-    totalLogical += summary.LogicalBytes;
-    totalFiles += summary.FileCount;
+if (ruleSet.Targets.Count == 0)
+{
+    Console.Error.WriteLine("Taranacak hedef yok.");
+    return 2;
+}
 
-    if (summary.Status is not (ScanStatus.Ok or ScanStatus.NotFound))
+var guard = new PathGuard(PlanBuilder.CreateScope(ruleSet.Targets));
+var builder = new PlanBuilder(new DirectoryScanner(new Win32DiskUsageReader()));
+
+// Yönlendirilmiş çıktıda satır üzerine yazmak günlüğü okunamaz hale getirir.
+var interactive = !Console.IsOutputRedirected;
+var progressLine = interactive ? new ConsoleProgressLine() : null;
+var stopwatch = Stopwatch.StartNew();
+
+var plan = await builder.BuildAsync(
+    ruleSet,
+    progressLine,
+    timeout,
+    cancellation.Token);
+
+stopwatch.Stop();
+progressLine?.Clear();
+
+foreach (var category in plan.Categories)
+{
+    Console.WriteLine($"{category.Name} — {ByteFormatter.Format(category.AllocatedBytes)}");
+
+    foreach (var scanned in category.Targets)
     {
-        hadUnreliableResult = true;
+        Console.WriteLine($"  {scanned.Target.DisplayName}");
+        Console.WriteLine($"    boyut     : {Describe(scanned)}");
+        Console.WriteLine($"    risk      : {scanned.Target.Risk}");
+        Console.WriteLine($"    yol       : {string.Join(", ", scanned.Target.Method.AffectedPaths)}");
+        Console.WriteLine($"    güvenli mi: {scanned.Target.SafetyRationale}");
+        Console.WriteLine($"    sonuç     : {scanned.Target.Consequence}");
+
+        if (scanned.HasSparseDiscrepancy)
+        {
+            Console.WriteLine(
+                $"    not       : mantıksal {ByteFormatter.Format(scanned.LogicalBytes)} "
+                + "(sparse/sıkıştırılmış — kazanç fiziksel boyut kadardır)");
+        }
+
+        if (scanned.DeniedPathCount > 0)
+        {
+            Console.WriteLine($"    not       : {scanned.DeniedPathCount} yola erişilemedi");
+        }
+
+        var paths = scanned.Target.Method.AffectedPaths;
+        var rejected = paths
+            .Where(path => !guard.IsDeletable(path, out _))
+            .ToArray();
+
+        Console.WriteLine(rejected.Length == 0
+            ? "    guard     : kapsamda — Faz 3'te silinebilir"
+            : $"    guard     : REDDEDİLDİ — {Reasons(guard, rejected)}");
+
+        Console.WriteLine();
     }
-
-    if (cancellation.IsCancellationRequested)
-    {
-        break;
-    }
 }
 
-Console.WriteLine($"Toplam: {ByteFormatter.Format(totalAllocated)} diskte, {totalFiles} dosya");
+Console.WriteLine(
+    $"Toplam: {ByteFormatter.Format(plan.TotalAllocatedBytes)} diskte · "
+    + $"{plan.TotalFileCount} dosya · {stopwatch.Elapsed.TotalSeconds:0.0} sn");
 
-if (totalLogical > totalAllocated)
+var unreliable = plan.UnreliableTargets.ToArray();
+
+if (plan.Cancelled)
 {
-    Console.WriteLine($"        (mantıksal toplam {ByteFormatter.Format(totalLogical)} — fark sparse dosyalardan)");
+    Console.WriteLine("Tarama iptal edildi — sonuç kısmi.");
 }
 
-if (hadUnreliableResult)
+if (unreliable.Length > 0)
 {
-    Console.WriteLine("Uyarı: bazı hedefler tam ölçülemedi. Bu bir \"0 bayt\" sonucu değildir.");
-    return 1;
+    Console.WriteLine(
+        $"Uyarı: {unreliable.Length} hedef tam ölçülemedi. Bu bir \"0 bayt\" sonucu değildir.");
 }
 
-return 0;
+return unreliable.Length > 0 || plan.Cancelled ? 1 : 0;
 
-static string Describe(ScanStatus status) => status switch
+static string Describe(ScannedTarget scanned) => scanned.Status switch
 {
-    ScanStatus.Ok => "tam ölçüldü",
-    ScanStatus.PartiallyDenied => "kısmi — bazı yollara erişilemedi",
-    ScanStatus.NotFound => "yol bulunamadı",
-    ScanStatus.Locked => "kilitli — ölçülemedi",
-    ScanStatus.TimedOut => "zaman aşımı — ölçüm kısmi",
-    ScanStatus.Cancelled => "iptal edildi — ölçüm kısmi",
-    _ => status.ToString()
+    ScanStatus.Ok => $"{ByteFormatter.Format(scanned.AllocatedBytes)} ({scanned.FileCount} dosya)",
+    ScanStatus.PartiallyDenied => $"≥ {ByteFormatter.Format(scanned.AllocatedBytes)} (kısmi ölçüm)",
+    ScanStatus.NotFound => "yok (bu makinede kurulu değil)",
+    ScanStatus.Locked => "ölçülemedi — kilitli",
+    ScanStatus.TimedOut => "ölçülemedi — zaman aşımı",
+    ScanStatus.Cancelled => "ölçülemedi — iptal",
+    _ => scanned.Status.ToString()
 };
+
+static string Reasons(PathGuard guard, IEnumerable<string> paths)
+{
+    var reasons = new List<string>();
+
+    foreach (var path in paths)
+    {
+        guard.IsDeletable(path, out var reason);
+        reasons.Add($"{path}: {reason}");
+    }
+
+    return string.Join("; ", reasons);
+}

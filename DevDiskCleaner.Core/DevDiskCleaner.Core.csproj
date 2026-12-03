@@ -7,4 +7,9 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Gömülü varsayılan kurallar (plan §6): uygulama yanında dosya taşımadan çalışır. -->
+    <EmbeddedResource Include="Rules\built-in-rules.json" />
+  </ItemGroup>
+
 </Project>
