@@ -1,3 +1,4 @@
+using DevDiskCleaner.Core.Elevation;
 using DevDiskCleaner.Core.Execution;
 using DevDiskCleaner.Core.Planning;
 using DevDiskCleaner.Core.Rules;
@@ -348,9 +349,123 @@ public sealed class CleanupRunnerTests : IDisposable
 
         var result = Assert.Single(report.Results);
 
-        // Yükseltilmiş yardımcı süreç Faz 5'te (plan §9). Yönetici olarak koşan bir
-        // geliştirici makinesinde hedef gerçekten silinir; ikisi de doğru davranış.
-        Assert.True(result.Outcome is CleanupOutcome.Skipped or CleanupOutcome.Succeeded);
+        // Broker verilmediğinde hedef atlanır: uygulama kendini yükseltmez (plan §9).
+        Assert.Equal(CleanupOutcome.Skipped, result.Outcome);
+        Assert.Single(Directory.GetFiles(cache));
+    }
+
+    [Fact]
+    public async Task Yonetici_hedefi_brokera_devredilir_ve_sonucu_rapora_girer()
+    {
+        var cache = _temp.CreateDirectory("windows-temp");
+        _temp.CreateFile(Path.Combine("windows-temp", "a.bin"), 64);
+
+        var elevated = Target("windows.temp", new CleanupMethod.ClearDirectoryContents(cache)) with
+        {
+            RequiresElevation = true
+        };
+
+        var normal = Target(
+            "npm.cache",
+            new CleanupMethod.ClearDirectoryContents(_temp.CreateDirectory("npm")));
+
+        var broker = FakeElevationBroker.Completing(("windows.temp", 4096));
+
+        var report = await CreateRunner(FakeLockDetector.None, elevation: broker)
+            .ExecuteAsync(new CleanupSelection([Scanned(elevated, 64), Scanned(normal, 0)]));
+
+        // ★ Tek istek: hedef başına UAC istemi açılmaz (plan §9).
+        Assert.Equal(1, broker.CallCount);
+        Assert.Equal(["windows.temp"], broker.LastRequestedIds);
+
+        // Yükseltilmiş hedef bu süreçte SİLİNMEDİ; işi yardımcı süreç yaptı.
+        Assert.True(Directory.Exists(cache));
+        Assert.Single(Directory.GetFiles(cache));
+
+        var result = Assert.Single(report.Results.Where(r => r.Target.Id == "windows.temp"));
+
+        Assert.Equal(CleanupOutcome.Succeeded, result.Outcome);
+        Assert.Equal(4096, result.FreedBytes);
+        Assert.Equal(4096, report.TotalFreedBytes);
+    }
+
+    [Fact]
+    public async Task UAC_reddi_sifir_bayt_degil_atlandi_olarak_raporlanir()
+    {
+        var cache = _temp.CreateDirectory("windows-temp");
+        _temp.CreateFile(Path.Combine("windows-temp", "a.bin"), 64);
+
+        var elevated = Target("windows.temp", new CleanupMethod.ClearDirectoryContents(cache)) with
+        {
+            RequiresElevation = true
+        };
+
+        var broker = FakeElevationBroker.Declining();
+
+        var report = await CreateRunner(FakeLockDetector.None, elevation: broker)
+            .ExecuteAsync(new CleanupSelection([Scanned(elevated, 64)]));
+
+        var result = Assert.Single(report.Results);
+
+        // Kullanıcının "izin vermem" demesi bir hata değil, bir karar — ve hedef
+        // kesinlikle silinmemiş olmalı.
+        Assert.Equal(CleanupOutcome.Skipped, result.Outcome);
+        Assert.Equal(0, result.FreedBytes);
+        Assert.Contains("izni verilmedi", result.Detail ?? string.Empty, StringComparison.Ordinal);
+        Assert.Single(Directory.GetFiles(cache));
+    }
+
+    [Fact]
+    public async Task Yukseltilmis_sonuc_ana_gunluge_de_yazilir()
+    {
+        var elevated = Target(
+            "windows.temp",
+            new CleanupMethod.ClearDirectoryContents(_temp.CreateDirectory("windows-temp"))) with
+        {
+            RequiresElevation = true
+        };
+
+        var journalPath = _temp.Combine("journal.jsonl");
+
+        await CreateRunner(
+                FakeLockDetector.None,
+                journal: new ExecutionJournal(journalPath),
+                elevation: FakeElevationBroker.Completing(("windows.temp", 2048)))
+            .ExecuteAsync(new CleanupSelection([Scanned(elevated, 64)]));
+
+        // Kabul kriteri 9: günlük silinen her hedefi içerir — yükseltilmiş tarafta
+        // yapılan iş de dahil, yoksa kullanıcı tek dosyada tüm oturumu göremez.
+        var lines = await File.ReadAllLinesAsync(journalPath);
+
+        Assert.Single(lines);
+        Assert.Contains("windows.temp", lines[0], StringComparison.Ordinal);
+        Assert.Contains("2048", lines[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Broker_kullanilamiyorsa_devretme_yapilmaz()
+    {
+        var cache = _temp.CreateDirectory("windows-temp");
+        _temp.CreateFile(Path.Combine("windows-temp", "a.bin"), 64);
+
+        var elevated = Target("windows.temp", new CleanupMethod.ClearDirectoryContents(cache)) with
+        {
+            RequiresElevation = true
+        };
+
+        var broker = FakeElevationBroker.Unavailable();
+
+        var report = await CreateRunner(FakeLockDetector.None, elevation: broker)
+            .ExecuteAsync(new CleanupSelection([Scanned(elevated, 64)]));
+
+        // Yardımcı süreç yoksa istem bile açılmaz; hedef normal yoldan değerlendirilir
+        // ve yükseltilmemiş süreçte atlanır.
+        Assert.Equal(0, broker.CallCount);
+
+        var result = Assert.Single(report.Results);
+
+        Assert.Equal(CleanupOutcome.Skipped, result.Outcome);
+        Assert.Single(Directory.GetFiles(cache));
     }
 
     [Fact]
@@ -403,7 +518,8 @@ public sealed class CleanupRunnerTests : IDisposable
         ILockDetector lockDetector,
         string[]? scopeRoots = null,
         ExecutionJournal? journal = null,
-        IFreeSpaceReader? freeSpace = null)
+        IFreeSpaceReader? freeSpace = null,
+        IElevationBroker? elevation = null)
     {
         var guard = new PathGuard(new RuleScope(scopeRoots ?? [_temp.Root]));
 
@@ -412,7 +528,11 @@ public sealed class CleanupRunnerTests : IDisposable
             new CommandExecutor(),
             new PreflightChecks(guard, lockDetector),
             journal ?? new ExecutionJournal(_temp.Combine("journal.jsonl")),
-            freeSpace ?? new FakeFreeSpaceReader(null, null));
+            freeSpace ?? new FakeFreeSpaceReader(null, null),
+            elevation,
+            // ★ Testler yükseltilmiş bir kabukta da aynı sonucu vermeli: süreç
+            // yönetici olsaydı devretme hiç denenmez ve test makineye göre değişirdi.
+            isElevated: () => false);
     }
 
     private static CleanupTarget Target(

@@ -1,13 +1,20 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DevDiskCleaner.App.Services;
 using DevDiskCleaner.Core.Detectors;
+using DevDiskCleaner.Core.Elevation;
 using DevDiskCleaner.Core.Execution;
 using DevDiskCleaner.Core.Planning;
+using DevDiskCleaner.Core.Reporting;
 using DevDiskCleaner.Core.Rules;
 using DevDiskCleaner.Core.Safety;
 using DevDiskCleaner.Core.Scanning;
@@ -32,6 +39,8 @@ public sealed class MainViewModel : ObservableObject
     private CancellationTokenSource? _scanCancellation;
     private CancellationTokenSource? _executionCancellation;
     private CleanupPlan _plan = CleanupPlan.Empty;
+    private ExecutionReport? _lastReport;
+    private ShellStep _stepBeforeSettings = ShellStep.Welcome;
 
     private ShellStep _step = ShellStep.Welcome;
     private DriveViewModel? _selectedDrive;
@@ -90,7 +99,41 @@ public sealed class MainViewModel : ObservableObject
         BackToResultsCommand = new RelayCommand(() => Step = ShellStep.Results, () => !IsExecuting);
         ExecuteCommand = new RelayCommand(() => _ = ExecuteAsync(), CanExecute);
         CancelExecutionCommand = new RelayCommand(CancelExecution, () => IsExecuting);
+
+        CopyReportCommand = new RelayCommand(CopyReport, () => HasExportableReport);
+        SaveReportCommand = new RelayCommand(() => _ = SaveReportAsync(), () => HasExportableReport);
+        OpenSettingsCommand = new RelayCommand(() => _ = OpenSettingsAsync(), () => !IsScanning && !IsExecuting);
+        CloseSettingsCommand = new RelayCommand(CloseSettings, () => Step == ShellStep.Settings);
+        OpenJournalCommand = new RelayCommand(OpenJournal, () => JournalPath.Length > 0);
     }
+
+    /// <summary>Ayarlar ve kural düzenleyici paneli (Faz 5).</summary>
+    public SettingsViewModel Settings { get; } = new();
+
+    /// <summary>Raporu panoya kopyalar.</summary>
+    public RelayCommand CopyReportCommand { get; }
+
+    /// <summary>Raporu dosyaya kaydeder.</summary>
+    public RelayCommand SaveReportCommand { get; }
+
+    /// <summary>Ayarlar panelini açar.</summary>
+    public RelayCommand OpenSettingsCommand { get; }
+
+    /// <summary>Ayarlar panelini kapatır ve önceki adıma döner.</summary>
+    public RelayCommand CloseSettingsCommand { get; }
+
+    /// <summary>Günlük dosyasını varsayılan uygulamada açar.</summary>
+    public RelayCommand OpenJournalCommand { get; }
+
+    /// <summary>Ayar panelinin görünür olup olmadığı.</summary>
+    public bool IsSettingsVisible => Step == ShellStep.Settings;
+
+    /// <summary>
+    /// Dışa aktarılacak bir rapor var mı: onay ekranında dry-run, rapor ekranında
+    /// sonuç raporu.
+    /// </summary>
+    public bool HasExportableReport =>
+        Step is ShellStep.Results or ShellStep.Confirm or ShellStep.Report;
 
     /// <summary>Makinedeki sabit sürücüler.</summary>
     public IReadOnlyList<DriveViewModel> Drives { get; }
@@ -142,6 +185,12 @@ public sealed class MainViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsConfirmVisible));
                 OnPropertyChanged(nameof(IsExecutingVisible));
                 OnPropertyChanged(nameof(IsReportVisible));
+                OnPropertyChanged(nameof(IsSettingsVisible));
+                OnPropertyChanged(nameof(HasExportableReport));
+
+                CopyReportCommand.RaiseCanExecuteChanged();
+                SaveReportCommand.RaiseCanExecuteChanged();
+                CloseSettingsCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -348,8 +397,12 @@ public sealed class MainViewModel : ObservableObject
                     + $" · şu ana kadar {ByteFormatter.Format(report.AllocatedBytesSoFar)}";
             });
 
+            // Hedef başına zaman aşımı ayarlardan gelir. ★ Tarama paralelliği
+            // PlanBuilder kurulurken sabitlenir; ayardan gelen değer uygulamanın
+            // sonraki açılışında etkili olur. Bunu sessizce yok saymak yerine
+            // kullanıcıya ayar panelinde yazıyoruz.
             var plan = await _planBuilder
-                .BuildAsync(ruleSet, progress, targetTimeout: null, cancellation.Token)
+                .BuildAsync(ruleSet, progress, Settings.Current.TargetTimeout, cancellation.Token)
                 .ConfigureAwait(true);
 
             Show(plan);
@@ -463,12 +516,19 @@ public sealed class MainViewModel : ObservableObject
         var guard = new PathGuard(PlanBuilder.CreateScope(
             plan.Targets.Select(target => target.Target)));
 
+        // Yönetici gerektiren hedefler ayrı, yükseltilmiş yardımcı sürece devredilir
+        // (plan §9). Uygulamanın kendisi asInvoker olarak kalır.
+        var elevation = new NamedPipeElevationBroker(
+            new ElevatedProcessLauncher(),
+            FileRuleProvider.DefaultUserRulesPath);
+
         return new CleanupRunner(
             new FileSystemExecutor(guard, new Win32DiskUsageReader()),
             new CommandExecutor(),
             new PreflightChecks(guard, new RestartManagerLockDetector()),
             ExecutionJournal.CreateDefault(),
-            new DriveFreeSpaceReader());
+            new DriveFreeSpaceReader(),
+            elevation);
     }
 
     private bool CanReview() => !IsScanning
@@ -494,9 +554,12 @@ public sealed class MainViewModel : ObservableObject
 
         foreach (var elevated in selection.ElevationRequired)
         {
+            // Kullanıcı UAC istemini neden göreceğini önceden bilmeli; istem
+            // sürpriz olmamalı.
             ConfirmationLines.Add(
-                $"⚠ {elevated.Target.DisplayName}: yönetici yetkisi gerekir — "
-                + "bu sürümde atlanacak (Faz 5).");
+                $"🛡 {elevated.Target.DisplayName}: yönetici yetkisi gerekir — "
+                + "onayladığınızda Windows yönetici izni isteyecek. "
+                + "İzin vermezseniz yalnızca bu hedef atlanır.");
         }
 
         Step = ShellStep.Confirm;
@@ -506,6 +569,86 @@ public sealed class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ConfirmationRejectionText));
         OnPropertyChanged(nameof(HasConfirmationRejection));
         ExecuteCommand.RaiseCanExecuteChanged();
+    }
+
+    /// <summary>
+    /// Dışa aktarılacak raporu üretir: sonuç raporu varsa onu, yoksa seçimin
+    /// dry-run raporunu (plan §7 adım 4).
+    /// </summary>
+    private string BuildExportText()
+    {
+        var format = Settings.Current.ReportFormat;
+
+        return _lastReport is { } report && Step == ShellStep.Report
+            ? ReportWriter.WriteResult(report, format)
+            : ReportWriter.WriteDryRun(BuildSelection(), format);
+    }
+
+    private void CopyReport()
+    {
+        try
+        {
+            Clipboard.SetText(BuildExportText());
+            StatusText = "Rapor panoya kopyalandı.";
+        }
+        catch (ExternalException exception)
+        {
+            // Pano başka bir süreç tarafından kilitli olabilir; bu bir çökme sebebi
+            // değil, bir bilgi.
+            StatusText = "Rapor panoya kopyalanamadı: " + exception.Message;
+        }
+    }
+
+    private async Task SaveReportAsync()
+    {
+        var format = Settings.Current.ReportFormat;
+        var directory = Settings.Current.EffectiveReportDirectory;
+        var path = Path.Combine(directory, ReportWriter.SuggestFileName(format));
+
+        try
+        {
+            await ReportWriter.WriteToFileAsync(path, BuildExportText()).ConfigureAwait(true);
+
+            StatusText = "Rapor kaydedildi: " + path;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            StatusText = "Rapor kaydedilemedi: " + exception.Message;
+        }
+    }
+
+    private async Task OpenSettingsAsync()
+    {
+        _stepBeforeSettings = Step == ShellStep.Settings ? _stepBeforeSettings : Step;
+
+        await Settings.LoadAsync().ConfigureAwait(true);
+
+        Step = ShellStep.Settings;
+        StatusText = "Ayarlar ve kural düzenleyici. Buradan hiçbir şey silinmez.";
+    }
+
+    private void CloseSettings()
+    {
+        Step = _stepBeforeSettings;
+        StatusText = string.Empty;
+    }
+
+    private void OpenJournal()
+    {
+        if (JournalPath.Length == 0 || !File.Exists(JournalPath))
+        {
+            StatusText = "Günlük dosyası henüz yok.";
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(JournalPath) { UseShellExecute = true });
+        }
+        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
+        {
+            StatusText = "Günlük açılamadı: " + exception.Message;
+        }
     }
 
     private void CancelScan() => _scanCancellation?.Cancel();
@@ -586,6 +729,8 @@ public sealed class MainViewModel : ObservableObject
 
     private void ShowReport(ExecutionReport report)
     {
+        _lastReport = report;
+
         var byId = Categories
             .SelectMany(category => category.Targets)
             .ToDictionary(target => target.Scanned.Target.Id, StringComparer.Ordinal);
@@ -640,6 +785,7 @@ public sealed class MainViewModel : ObservableObject
 
         WarningText = string.Join(" ", notes);
         JournalPath = ExecutionJournal.CreateDefault().Path;
+        OpenJournalCommand.RaiseCanExecuteChanged();
         StatusText = "Silme bitti. Ne yapıldığı günlüğe yazıldı.";
         Step = ShellStep.Report;
     }

@@ -1,6 +1,6 @@
 namespace DevDiskCleaner.App.ViewModels;
 
-/// <summary>Kabuğun hangi adımı gösterdiği (plan §7). Faz 3 beş adımın tamamını kapsar.</summary>
+/// <summary>Kabuğun hangi adımı gösterdiği (plan §7). Faz 5 tüm adımları ve ayar panelini kapsar.</summary>
 public enum ShellStep
 {
     /// <summary>Sürücü seçimi.</summary>
@@ -22,5 +22,11 @@ public enum ShellStep
     Executing,
 
     /// <summary>Yürütme raporu: ne silindi, ne atlandı, ne engellendi.</summary>
-    Report
+    Report,
+
+    /// <summary>
+    /// Ayarlar ve kural düzenleyici (Faz 5). Buradan hiçbir şey silinmez ve hiçbir
+    /// güvenlik kapısı kapatılamaz.
+    /// </summary>
+    Settings
 }

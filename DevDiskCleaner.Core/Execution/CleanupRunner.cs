@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using DevDiskCleaner.Core.Elevation;
 using DevDiskCleaner.Core.Planning;
 using DevDiskCleaner.Core.Rules;
 using DevDiskCleaner.Core.Safety;
@@ -30,18 +31,32 @@ public sealed class CleanupRunner : ICleanupExecutor
     private readonly PreflightChecks _preflight;
     private readonly ExecutionJournal _journal;
     private readonly IFreeSpaceReader _freeSpace;
+    private readonly IElevationBroker? _elevation;
+    private readonly Func<bool> _isElevated;
 
     /// <param name="fileSystem">Dosya silen bileşen (guard'ı içinde taşır).</param>
     /// <param name="commands">Araç komutlarını çalıştıran bileşen.</param>
     /// <param name="preflight">Yürütme öncesi kontroller.</param>
     /// <param name="journal">Append-only günlük.</param>
     /// <param name="freeSpace">Gerçek boş alan okuyucu.</param>
+    /// <param name="elevation">
+    /// Yönetici gerektiren hedefleri devralan bileşen (plan §9, Faz 5). <c>null</c>
+    /// ise veya zaten yükseltilmiş çalışıyorsak devretme yapılmaz; ikinci durumda
+    /// hedefler bu süreçte doğrudan çalıştırılır.
+    /// </param>
+    /// <param name="isElevated">
+    /// Bu sürecin yönetici olup olmadığını söyleyen çağrı. Yalnızca testler için
+    /// vardır: aksi halde yükseltilmiş bir kabukta çalıştırılan test paketi
+    /// devretme yolunu hiç görmez ve sonuç makineye göre değişir.
+    /// </param>
     public CleanupRunner(
         FileSystemExecutor fileSystem,
         ICommandRunner commands,
         PreflightChecks preflight,
         ExecutionJournal journal,
-        IFreeSpaceReader freeSpace)
+        IFreeSpaceReader freeSpace,
+        IElevationBroker? elevation = null,
+        Func<bool>? isElevated = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(commands);
@@ -54,6 +69,8 @@ public sealed class CleanupRunner : ICleanupExecutor
         _preflight = preflight;
         _journal = journal;
         _freeSpace = freeSpace;
+        _elevation = elevation;
+        _isElevated = isElevated ?? IsElevated;
     }
 
     /// <inheritdoc />
@@ -71,9 +88,18 @@ public sealed class CleanupRunner : ICleanupExecutor
                 selection.RejectionReason ?? "Seçim onaylanmadı.");
         }
 
-        var targets = selection.Targets;
         var stopwatch = Stopwatch.StartNew();
-        var results = new List<TargetExecutionResult>(targets.Count);
+
+        // ★ Yükseltme gereken hedefler bu süreçten çıkarılır ve topluca yardımcı
+        // sürece devredilir (plan §9). Hedef başına devretmek hedef sayısı kadar UAC
+        // istemi açardı; kullanıcı tek izin verir, yardımcı süreç hepsini yapar.
+        var delegateElevated = ShouldDelegateElevation();
+
+        IReadOnlyList<ScannedTarget> targets = delegateElevated
+            ? [.. selection.Targets.Where(target => !target.Target.RequiresElevation)]
+            : selection.Targets;
+
+        var results = new List<TargetExecutionResult>(selection.Targets.Count);
         var cancelled = false;
         long freedSoFar = 0;
 
@@ -113,6 +139,27 @@ public sealed class CleanupRunner : ICleanupExecutor
                 results.Count,
                 targets.Count,
                 scanned.Target.DisplayName,
+                freedSoFar));
+        }
+
+        if (delegateElevated)
+        {
+            var elevatedResults = await RunElevatedAsync(selection, ct).ConfigureAwait(false);
+
+            foreach (var result in elevatedResults)
+            {
+                results.Add(result);
+                freedSoFar += result.FreedBytes;
+
+                // Yükseltilmiş süreç kendi günlüğünü yazar, ama ana sürecin günlüğü
+                // de tam olsun: kullanıcı tek dosyada tüm oturumu görür.
+                await _journal.AppendAsync(result, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            progress?.Report(new ExecutionProgress(
+                results.Count,
+                selection.Targets.Count,
+                "yönetici hedefleri",
                 freedSoFar));
         }
 
@@ -168,13 +215,14 @@ public sealed class CleanupRunner : ICleanupExecutor
                         preflight.LockingProcesses.Select(process => process.Describe())));
             }
 
-            if (target.RequiresElevation && !IsElevated())
+            if (target.RequiresElevation && !_isElevated())
             {
-                // Plan §9: uygulama yönetici olarak başlamaz. Yükseltilmiş yardımcı
-                // süreç Faz 5'te gelir; o zamana kadar bu hedefler atlanır.
+                // Buraya yalnızca devretme yapılamadığında gelinir (yardımcı süreç
+                // yok veya broker verilmemiş). Plan §9: uygulama yönetici olarak
+                // başlamaz, bu yüzden hedef atlanır — zorlanmaz.
                 return TargetExecutionResult.Skip(
                     target,
-                    "yönetici yetkisi gerekir — yükseltilmiş yürütme Faz 5'te gelecek");
+                    "yönetici yetkisi gerekir; yükseltilmiş yardımcı süreç kullanılamadı");
             }
 
             // ★ Tek tek onay isteyen hedefte yalnızca onaylanan öğeler silinir
@@ -518,6 +566,68 @@ public sealed class CleanupRunner : ICleanupExecutor
             return null;
         }
     }
+
+    /// <summary>
+    /// Yükseltme devretmesi yapılmalı mı: broker var, kullanılabilir ve bu süreç
+    /// zaten yönetici değil. Zaten yükseltilmişsek ikinci bir süreç başlatmanın
+    /// anlamı yok — hedefler burada çalışır.
+    /// </summary>
+    private bool ShouldDelegateElevation() =>
+        _elevation is { IsAvailable: true } && !_isElevated();
+
+    private async Task<IReadOnlyList<TargetExecutionResult>> RunElevatedAsync(
+        CleanupSelection selection,
+        CancellationToken ct)
+    {
+        var requested = selection.ElevationRequired.ToArray();
+
+        if (requested.Length == 0 || _elevation is null)
+        {
+            return [];
+        }
+
+        var response = await _elevation.RunElevatedAsync(selection, ct).ConfigureAwait(false);
+
+        if (response.Status is ElevationStatus.Completed or ElevationStatus.Cancelled
+            && response.Results.Count > 0)
+        {
+            var byId = requested.ToDictionary(
+                scanned => scanned.Target.Id,
+                scanned => scanned.Target,
+                StringComparer.Ordinal);
+
+            // Yardımcı sürecin bildirdiği her sonuç ana rapora taşınır. Tanımadığımız
+            // id gelirse yok sayılır: ana rapor yalnızca istediğimiz hedefleri içerir.
+            return
+            [
+                .. response.Results
+                    .Where(result => byId.ContainsKey(result.TargetId))
+                    .Select(result => new TargetExecutionResult(
+                        byId[result.TargetId],
+                        result.Outcome,
+                        result.FreedBytes,
+                        result.DeletedFileCount,
+                        result.FailedFileCount,
+                        result.Detail,
+                        UsedFallback: false))
+            ];
+        }
+
+        // ★ Devretme olmadıysa hedefler "atlandı" olarak raporlanır, "0 bayt
+        // kazanıldı" olarak değil. UAC reddi de bir sonuçtur ve kullanıcıya yazılır.
+        var reason = response.Message ?? DescribeElevationStatus(response.Status);
+
+        return [.. requested.Select(scanned => TargetExecutionResult.Skip(scanned.Target, reason))];
+    }
+
+    private static string DescribeElevationStatus(ElevationStatus status) => status switch
+    {
+        ElevationStatus.DeclinedByUser => "yönetici izni verilmedi — hedef atlandı",
+        ElevationStatus.Rejected => "yükseltilmiş süreç isteği reddetti",
+        ElevationStatus.Cancelled => "yükseltilmiş yürütme iptal edildi",
+        ElevationStatus.Unavailable => "yükseltme bu makinede kullanılamıyor",
+        _ => "yükseltilmiş yürütme sonucu bilinmiyor — günlüğe bakın"
+    };
 
     private static bool IsElevated()
     {

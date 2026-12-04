@@ -20,16 +20,29 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <StackPanel>
-            <TextBlock Text="DevDiskCleaner"
-                       FontSize="28"
-                       FontWeight="SemiBold"
-                       Foreground="#17212B" />
-            <TextBlock Margin="0,6,0,0"
-                       Text="Geliştirici araçlarının türetilmiş verilerini ölçer ve onayınızla siler."
-                       FontSize="14"
-                       Foreground="#526170" />
-        </StackPanel>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel>
+                <TextBlock Text="DevDiskCleaner"
+                           FontSize="28"
+                           FontWeight="SemiBold"
+                           Foreground="#17212B" />
+                <TextBlock Margin="0,6,0,0"
+                           Text="Geliştirici araçlarının türetilmiş verilerini ölçer ve onayınızla siler."
+                           FontSize="14"
+                           Foreground="#526170" />
+            </StackPanel>
+
+            <Button Grid.Column="1"
+                    Padding="14,7"
+                    VerticalAlignment="Top"
+                    Content="Ayarlar"
+                    Command="{Binding OpenSettingsCommand}" />
+        </Grid>
 
         <!-- 1. Hoş geldin: sürücü seçimi -->
         <Border Grid.Row="1"
@@ -378,6 +391,16 @@
                             Padding="18,8"
                             Content="Geri"
                             Command="{Binding BackToResultsCommand}" />
+                    <!-- Dry-run raporu: kullanıcı neyin silineceğini dışarı alabilmeli
+                         (plan §7 adım 4). -->
+                    <Button Margin="10,0,0,0"
+                            Padding="18,8"
+                            Content="Panoya Kopyala"
+                            Command="{Binding CopyReportCommand}" />
+                    <Button Margin="10,0,0,0"
+                            Padding="18,8"
+                            Content="Dosyaya Kaydet"
+                            Command="{Binding SaveReportCommand}" />
                 </StackPanel>
             </StackPanel>
         </Grid>
@@ -474,11 +497,216 @@
                            Foreground="#8A939C"
                            TextTrimming="CharacterEllipsis"
                            Text="{Binding JournalPath, StringFormat=Günlük: {0}}" />
-                <Button Margin="0,8,0,0"
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <Button Padding="18,8"
+                            Content="Yeniden Tara"
+                            Command="{Binding RescanCommand}" />
+                    <Button Margin="10,0,0,0"
+                            Padding="18,8"
+                            Content="Günlüğü Aç"
+                            Command="{Binding OpenJournalCommand}" />
+                    <Button Margin="10,0,0,0"
+                            Padding="18,8"
+                            Content="Raporu Kaydet"
+                            Command="{Binding SaveReportCommand}" />
+                    <Button Margin="10,0,0,0"
+                            Padding="18,8"
+                            Content="Panoya Kopyala"
+                            Command="{Binding CopyReportCommand}" />
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+
+        <!-- 7. Ayarlar ve kural düzenleyici (Faz 5).
+             ★ Burada güvenlik kapısı kapatan hiçbir anahtar YOKTUR: yazılı onay,
+             PathGuard ve risk düşürme engeli ayarlanabilir değil (plan §3, §9). -->
+        <Grid Grid.Row="1"
+              Margin="0,24,0,16"
+              Visibility="{Binding IsSettingsVisible, Converter={StaticResource BoolToVisibility}}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <TextBlock Text="Ayarlar"
+                       FontSize="20"
+                       FontWeight="SemiBold"
+                       Foreground="#17212B" />
+
+            <Border Grid.Row="1"
+                    Margin="0,12,0,0"
+                    Padding="16"
+                    CornerRadius="12"
+                    Background="White"
+                    BorderBrush="#E1E6EB"
+                    BorderThickness="1"
+                    DataContext="{Binding Settings}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock VerticalAlignment="Center"
+                               FontSize="12.5"
+                               Foreground="#526170"
+                               Text="Hedef başına zaman aşımı (sn)" />
+                    <TextBox Grid.Column="1"
+                             Width="120"
+                             Margin="12,0,0,0"
+                             Padding="8,4"
+                             HorizontalAlignment="Left"
+                             Text="{Binding TargetTimeoutSeconds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+                    <TextBlock Grid.Row="1"
+                               Margin="0,10,0,0"
+                               VerticalAlignment="Center"
+                               FontSize="12.5"
+                               Foreground="#526170"
+                               Text="Eşzamanlı taranan hedef" />
+                    <StackPanel Grid.Row="1" Grid.Column="1" Margin="12,10,0,0">
+                        <TextBox Width="120"
+                                 Padding="8,4"
+                                 HorizontalAlignment="Left"
+                                 Text="{Binding ScanParallelism, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                        <TextBlock Margin="0,4,0,0"
+                                   FontSize="11.5"
+                                   Foreground="#8A939C"
+                                   TextWrapping="Wrap"
+                                   Text="Uygulamanın sonraki açılışında etkili olur. Silme her zaman sıralıdır ve bu ayardan etkilenmez." />
+                    </StackPanel>
+
+                    <TextBlock Grid.Row="2"
+                               Margin="0,10,0,0"
+                               VerticalAlignment="Center"
+                               FontSize="12.5"
+                               Foreground="#526170"
+                               Text="Rapor biçimi" />
+                    <ComboBox Grid.Row="2" Grid.Column="1"
+                              Width="180"
+                              Margin="12,10,0,0"
+                              HorizontalAlignment="Left"
+                              ItemsSource="{Binding ReportFormats}"
+                              SelectedItem="{Binding ReportFormat, Mode=TwoWay}" />
+
+                    <CheckBox Grid.Row="3" Grid.ColumnSpan="2"
+                              Margin="0,12,0,0"
+                              FontSize="12.5"
+                              Foreground="#526170"
+                              IsChecked="{Binding AutoSaveReport, Mode=TwoWay}"
+                              Content="Silme sonrası raporu otomatik kaydet (günlük zaten her zaman yazılır)" />
+
+                    <TextBlock Grid.Row="4" Grid.ColumnSpan="2"
+                               Margin="0,10,0,0"
+                               FontSize="11.5"
+                               Foreground="#8A939C"
+                               TextTrimming="CharacterEllipsis"
+                               Text="{Binding ReportDirectory, StringFormat=Rapor klasörü: {0}}" />
+                </Grid>
+            </Border>
+
+            <Border Grid.Row="2"
+                    Margin="0,14,0,0"
+                    CornerRadius="12"
+                    Background="White"
+                    BorderBrush="#E1E6EB"
+                    BorderThickness="1"
+                    DataContext="{Binding Settings}">
+                <Grid Margin="16">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Text="Kural düzenleyici"
+                               FontSize="15"
+                               FontWeight="SemiBold"
+                               Foreground="#17212B" />
+                    <TextBlock Grid.Row="1"
+                               Margin="0,4,0,8"
+                               FontSize="11.5"
+                               Foreground="#8A939C"
+                               TextWrapping="Wrap"
+                               Text="Kuralların riski DÜŞÜRÜLEMEZ ve her hedefin güvenlik gerekçesi ile sonucu zorunludur. Geçersiz metin kaydedilmez; çalışan kural dosyanız bozulmaz." />
+
+                    <TextBox Grid.Row="2"
+                             MinHeight="140"
+                             Padding="8"
+                             FontFamily="Consolas"
+                             FontSize="12"
+                             AcceptsReturn="True"
+                             TextWrapping="NoWrap"
+                             VerticalScrollBarVisibility="Auto"
+                             HorizontalScrollBarVisibility="Auto"
+                             Text="{Binding RulesText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,10,0,0">
+                        <Button Padding="16,7"
+                                Content="Doğrula"
+                                Command="{Binding ValidateRulesCommand}" />
+                        <Button Margin="10,0,0,0"
+                                Padding="16,7"
+                                Content="Kuralları Kaydet"
+                                Command="{Binding SaveRulesCommand}" />
+                        <TextBlock Margin="12,0,0,0"
+                                   VerticalAlignment="Center"
+                                   FontSize="11.5"
+                                   Foreground="#8A939C"
+                                   TextTrimming="CharacterEllipsis"
+                                   Text="{Binding RulesPath}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <Border Grid.Row="3"
+                    Margin="0,12,0,0"
+                    CornerRadius="12"
+                    Background="White"
+                    BorderBrush="#E1E6EB"
+                    BorderThickness="1"
+                    MaxHeight="120"
+                    DataContext="{Binding Settings}">
+                <ScrollViewer Padding="14" VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Messages}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Margin="0,0,0,4"
+                                           FontSize="12"
+                                           Foreground="#805B00"
+                                           TextWrapping="Wrap"
+                                           Text="{Binding}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Border>
+
+            <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,12,0,0">
+                <Button Padding="18,8"
+                        Content="Ayarları Kaydet"
+                        Command="{Binding Settings.SaveSettingsCommand}" />
+                <Button Margin="10,0,0,0"
                         Padding="18,8"
-                        HorizontalAlignment="Left"
-                        Content="Yeniden Tara"
-                        Command="{Binding RescanCommand}" />
+                        Content="Kapat"
+                        Command="{Binding CloseSettingsCommand}" />
+                <TextBlock Margin="12,0,0,0"
+                           VerticalAlignment="Center"
+                           FontSize="11.5"
+                           Foreground="#8A939C"
+                           TextTrimming="CharacterEllipsis"
+                           Text="{Binding Settings.SettingsPath}" />
             </StackPanel>
         </Grid>
 

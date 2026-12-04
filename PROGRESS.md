@@ -11,10 +11,10 @@ Fazları `/adim fazN` ile ilerletiyoruz; her faz `dotnet build -warnaserror` +
 | 2 | Kurallar ve tarama | ✅ |
 | 3 | Yürütme | ✅ |
 | 4 | Detector'lar | ✅ |
-| 5 | Yükseltme ve cila | ⬜ |
+| 5 | Yükseltme ve cila | ✅ |
 | 6 | Dağıtım | ⬜ |
 
-Son doğrulama: build ✅ (0 uyarı, `-warnaserror`) · test ✅ 276/276.
+Son doğrulama: build ✅ (0 uyarı, `-warnaserror`) · test ✅ 371/371.
 
 ---
 
@@ -509,3 +509,152 @@ Docker hedeflerinin **hiçbirinin yolu yok**: silme işini Docker'ın kendisi ya
 - **`MainViewModel` için birim testi yok** (Faz 2-3 gerekçesi geçerli: test projesi
   `net8.0`, yalnızca Core'a referans veriyor). Öğe onayı mantığı
   `CleanupSelection` ve `CleanupRunner` testlerinde kapsanıyor.
+
+## Faz 5 — Yükseltme ve cila ✅
+
+Çıktı: yönetici hedeflerini ayrı yükseltilmiş süreçte çalıştıran, raporunu dışa
+aktarabilen, ayarlanabilir ve kural düzenleyicisi olan uygulama + imzalanabilir
+self-contained tek dosya yayın.
+
+### Yükseltilmiş yardımcı süreç (plan §9)
+
+- `Core/Elevation/ElevationRequest.cs` — kanal sözleşmesi. **Yol taşımaz, hedef
+  id'si taşır**; yolu yükseltilmiş süreç kendi kurallarından çözer. `TryParse` ham
+  girdi kabul eder: bozuk JSON, tanınmayan sürüm, boş liste, yol ayırıcısı veya
+  kabuk karakteri taşıyan id → `null`, istisna yok. Bir id bozuksa **istek tümden**
+  reddedilir (kısmi kabul yok).
+- `Core/Elevation/ElevationResponse.cs`, `ElevationStatus.cs` — Completed /
+  DeclinedByUser / Rejected / Cancelled / Failed / Unavailable. UAC reddi bir hata
+  değil, ayrı durum.
+- `Core/Elevation/ElevationPipe.cs` — satır temelli protokol; kanal adı her çağrıda
+  yeni GUID (`IsValidName` ile süzülür), okuma **64 KiB ile sınırlı** (satır sonu
+  göndermeyen karşı taraf belleği tüketemez).
+- `Core/Elevation/ElevationRequestHandler.cs` — yükseltilmiş taraftaki son savunma:
+  bilinmeyen id, `requiresElevation` olmayan hedef ve eksik yazılı onay reddedilir.
+  **Onay ikinci kez doğrulanır; çağırana güvenilmez.** Ölçüm yapmaz, yalnızca siler.
+- `Core/Elevation/NamedPipeElevationBroker.cs` — sunucu **yükseltilmemiş** tarafta
+  (kanalı biz yaratırız, yardımcı bize bağlanır), tek örnekli, bağlanma ve iş için
+  ayrı zaman aşımı. Yanıt okunamazsa "0 bayt" denmez, "günlüğe bakın" denir.
+- `Core/Elevation/ElevatedProcessLauncher.cs` — `runas`; `ERROR_CANCELLED` (1223)
+  → `DeclinedByUser`. Yardımcı `AppContext.BaseDirectory`'de aranır, **PATH'te
+  değil** (aynı adlı başka program yükseltilemez).
+- Yeni proje `DevDiskCleaner.Elevated` (`net8.0-windows`, konsol) + `app.manifest`
+  `requireAdministrator`. UI yok, tarama yok, komut satırından **yalnızca kanal adı**
+  alır. Kuralları kendi yükler; istekteki `rulesPath` kural yüklemek için
+  kullanılmaz (kanala yazabilen taraf silinecek yolu belirleyemez).
+- `App/app.manifest` — **`asInvoker`** (plan §9). App'in csproj'u Elevated'ı
+  `ReferenceOutputAssembly=false` ile yanına kopyalar.
+- `CleanupRunner` — artık opsiyonel `IElevationBroker` alır. Yönetici hedefleri
+  seçimden çıkarılır ve **tek çağrıda** devredilir (hedef başına UAC istemi yok);
+  devretme olmazsa hedefler "atlandı" olarak raporlanır. `isElevated` enjekte
+  edilebilir: testler yükseltilmiş kabukta da aynı sonucu verir.
+
+### Yönetici hedefleri (plan §9, §12)
+
+`built-in-rules.json`'a "Yönetici Hedefleri" kategorisi: `windows.temp` (Safe),
+`windows.update-download` ve `windows.cbs-logs` (Moderate, varsayılan kapalı),
+`windows.component-store-reset` (DISM `/ResetBase`, **Sensitive + açık onay +
+fallback YOK**; WinSxS'e elle dokunulmaz). Her birinin `Consequence` metni
+"Yönetici izni istenir" ile biter ve `/ResetBase` "GERİ ALINAMAZ" diyor.
+
+### Rapor dışa aktarma (plan §7 adım 4 ve 6)
+
+- `Core/Reporting/ReportWriter.cs` — dry-run ve sonuç raporu; düz metin, Markdown,
+  JSON. Her satırda yol, boyut, risk, **neden güvenli** ve **sonuç**. Ölçülemeyen
+  hedefte boyut yerine "ölçülemedi". JSON **ham bayt** yazar (yuvarlanmış metin
+  yeniden toplanamaz) ve `measurementReliable` ayrı alan.
+- `Core/Reporting/ByteText.cs`, `ReportFormat.cs`.
+- App: onay ve rapor ekranlarında "Panoya Kopyala" / "Dosyaya Kaydet" /
+  "Günlüğü Aç". CLI: `--report <dosya>`, `--report-format`, biçim uzantıdan türetilir.
+
+### Ayarlar ve kural düzenleyici
+
+- `Core/Settings/AppSettings.cs`, `SettingsStore.cs` —
+  `%APPDATA%\DevDiskCleaner\settings.json`. **Güvenlik kapısı kapatan anahtar yok**
+  (yazılı onay, guard, risk düşürme engeli ayarlanamaz); `Normalized()` aralık dışı
+  zaman aşımı/paralelliği düzeltir. Bozuk dosya varsayılanlara düşer ve sebep
+  `LastError`'da bildirilir — sessizce yutulmaz.
+- `Core/Rules/RuleEditor.cs`, `TextRuleProvider.cs`, `RuleValidation` — doğrulama
+  **gerçek `RuleLoader`'ı** çalıştırır (risk düşürme engeli ve zorunlu metinler aynı
+  koddan geçer), ayrıca `PathGuard`'ı sorar: silinemeyecek yol kaydetme anında
+  söylenir. Geçersiz metin dosyaya **dokunmaz**; kaydetme atomik (tmp + move).
+- `App/ViewModels/SettingsViewModel.cs` + `MainWindow.xaml`'de ayar paneli
+  (`ShellStep.Settings`).
+
+### Yayın (plan §11)
+
+- `publish.ps1` — build `-warnaserror` + test yeşil olmadan yayın üretmez.
+  Self-contained tek dosya, ReadyToRun, **trimming KAPALI** (WPF trim'i
+  desteklemiyor; XAML'den yansımayla çözülen tür sessizce kaybolur). App ve Elevated
+  **aynı klasöre** yayınlanır; yardımcı eksikse betik hata verir. İmzalama
+  `-CertificateThumbprint` ile; sertifika yoksa yayın üretilir ama **uyarı** yazar.
+
+### Testler — 371 test (Faz 4'te 276)
+
+- `Tests/Elevation/ElevationContractTests.cs` (34) — sözleşme gidip gelmesi, bozuk
+  metin, tanınmayan sürüm, **yol/kabuk karakteri taşıyan id**, bir id bozuksa
+  tümden ret, kanal adı tahmin edilemezliği, yarım mesaj, **sınırsız okuma yok**.
+- `Tests/Elevation/ElevationRequestHandlerTests.cs` (7) — bilinmeyen id reddi,
+  yükseltme gerektirmeyen hedef reddi, **yazılı onayın ikinci kez doğrulanması**,
+  kapsam dışı yolun yükseltilmiş süreçte de guard'a takılması, iptal.
+- `Tests/Elevation/NamedPipeElevationBrokerTests.cs` (6) — **gerçek adlandırılmış
+  kanal** üzerinden uçtan uca (yardımcı rolü test içinde; UAC açılmaz), her çağrıda
+  yeni kanal adı, süreç başlatılamaması, UAC reddi, bağlanmama zaman aşımı,
+  yönetici hedefi yoksa istem açılmaması.
+- `Tests/Elevation/ManifestTests.cs` (3) — App `asInvoker`, Elevated
+  `requireAdministrator`, `longPathAware`. Bir kod incelemesinin hatırlamasına
+  güvenilmiyor.
+- `Tests/Reporting/ReportWriterTests.cs` (15) — gerekçe/sonuç metinleri, ölçülemedi
+  ≠ 0 B, sparse açıklaması, yönetici işareti, JSON ham bayt, **Markdown'da boru
+  işareti kaçırma**, atlanan/reddedilen hedefin raporda görünmesi.
+- `Tests/Settings/SettingsStoreTests.cs` (16), `Tests/Rules/RuleEditorTests.cs` (7).
+- `Tests/Execution/CleanupRunnerTests.cs` +4 — broker'a devretme, **UAC reddi
+  atlandı olarak raporlanır ve dosya yerinde kalır**, yükseltilmiş sonucun ana
+  günlüğe yazılması, broker yoksa devretme yapılmaması.
+- `Tests/Rules/BuiltInRulesTests.cs` +3 — yönetici hedefleri varsayılan işaretsiz ve
+  metni "Yönetici izni istenir" diyor, `/ResetBase` Sensitive + fallback'siz,
+  `windows.temp` Windows klasörünün kendisi değil.
+- `Tests/Infrastructure/WindowsOnlyFactAttribute.cs`, `Execution/FakeElevationBroker.cs`.
+- ★ Hiçbir test gerçek sistem yolunu silmez, hiçbiri gerçek bir süreci yükseltmez.
+
+### Bu fazda yakalanan iki şey
+
+1. **Yönetici hedefi varsayılan işaretli geliyordu.** `windows.temp` Safe ve
+   `enabledByDefault: true` olduğu için `IsSelectedByDefault` `true` dönüyordu:
+   taramadan sonra "Temizliği Başlat"a basan kullanıcıya beklemediği bir UAC istemi
+   çıkardı ve onayın anlamını zayıflatırdı. `CleanupTarget.IsSelectedByDefault`
+   artık `RequiresElevation` hedeflerini de kural ne derse desin dışlıyor —
+   `Sensitive` ile aynı mantık. Testi doğrulama sırasında yakaladı.
+2. **`ElevationRequestHandler`'ın yürütücüsü hedefleri atlıyordu.** `CleanupRunner`
+   yükseltilmemiş süreçte `RequiresElevation` hedefini atladığı için, yükseltilmiş
+   süreçte de atlıyordu (test süreci yönetici değil). Yürütücü artık
+   `isElevated: () => true` ile kuruluyor; bu aynı zamanda testleri yükseltilmiş
+   kabuktan bağımsız kıldı.
+
+### Gerçek makinede doğrulandı (dry-run, silme yapılmadı)
+
+- `ddc --report rapor.md` → 28 hedef, 8,1 GB; Markdown tablosu gerekçe ve sonuç
+  metinleriyle üretildi.
+- Yönetici hedefleri tarandı ve ölçüldü (`C:\Windows\Temp` 14,5 MB, CBS 8,9 MB,
+  SoftwareDistribution\Download 8,6 MB), üçü de "yönetici" etiketiyle ve
+  **varsayılan işaretsiz** listelendi.
+- Yayın gerçekten üretildi ve **gömülü manifestler Win32 kaynak API'siyle okundu**:
+  `DevDiskCleaner.App.exe` → `asInvoker`, `DevDiskCleaner.Elevated.exe` →
+  `requireAdministrator`. Yardımcıyı yükseltilmemiş kabuktan çalıştırma denemesi
+  Windows tarafından reddedildi (beklenen davranış).
+
+### Bilinçli ertelenenler
+
+- **Tarama paralelliği ayarı sonraki açılışta etkili.** `PlanBuilder` paralelliği
+  kurucuda sabitliyor; ayarı anında uygulamak için builder'ı yeniden kurmak gerekir.
+  Sessizce yok saymak yerine ayar panelinde kullanıcıya yazıldı.
+- **`AutoSaveReport` ayarı tutuluyor ama App'te otomatik kaydetme tetiklenmiyor;**
+  kullanıcı "Raporu Kaydet"e basıyor. CLI'da `--report` zaten var.
+- **Kod imzalama çalıştırılmadı** — sertifika yok. `publish.ps1` imzalama ve
+  doğrulama adımlarını içeriyor ve sertifikasız yayında uyarı veriyor; gerçek imza
+  Faz 6'nın işi.
+- **Rapor kaydetmede dosya seçme penceresi yok;** rapor ayarlardaki klasöre
+  zaman damgalı adla yazılıyor ve yol durum satırında gösteriliyor.
+- **`MainViewModel`/`SettingsViewModel` için birim testi yok** (Faz 2-4 gerekçesi:
+  test projesi `net8.0`, yalnızca Core'a referans veriyor). Rapor üretimi, ayar
+  doğrulama ve kural doğrulama mantığının tamamı Core'da ve test altında.

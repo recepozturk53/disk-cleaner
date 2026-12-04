@@ -66,9 +66,18 @@ public sealed record CleanupTarget
 
     /// <summary>
     /// Hedef gerçekten varsayılan işaretli gelebilir mi? Risk seviyesi
-    /// <see cref="RiskLevel.Sensitive"/> ise kural ne derse desin <c>false</c>.
+    /// <see cref="RiskLevel.Sensitive"/> ise kural ne derse desin <c>false</c>
+    /// (kabul kriteri 7).
     /// </summary>
-    public bool IsSelectedByDefault => EnabledByDefault && Risk != RiskLevel.Sensitive;
+    /// <remarks>
+    /// ★ <see cref="RequiresElevation"/> hedefleri de kural ne derse desin varsayılan
+    /// işaretsizdir. Sebep: taramadan sonra "Temizliği Başlat"a basan kullanıcıya
+    /// beklemediği bir UAC istemi çıkarmak, onayın anlamını zayıflatır. Yönetici
+    /// hedefini kullanıcı <b>kendisi</b> işaretlemeli.
+    /// </remarks>
+    public bool IsSelectedByDefault => EnabledByDefault
+        && Risk != RiskLevel.Sensitive
+        && !RequiresElevation;
 
     /// <summary>
     /// Açık onay gerçekten gerekli mi? <see cref="RiskLevel.Sensitive"/> hedeflerde

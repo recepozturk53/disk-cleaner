@@ -11,6 +11,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DevDiskCleaner.Tests", "Dev
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DevDiskCleaner.Cli", "DevDiskCleaner.Cli\DevDiskCleaner.Cli.csproj", "{AA0BC872-ACCE-47A0-8635-31504F01042A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DevDiskCleaner.Elevated", "DevDiskCleaner.Elevated\DevDiskCleaner.Elevated.csproj", "{7152AC25-F5B4-487B-A4A5-EDFD124936DD}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -36,5 +38,9 @@ Global
 		{AA0BC872-ACCE-47A0-8635-31504F01042A}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{AA0BC872-ACCE-47A0-8635-31504F01042A}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{AA0BC872-ACCE-47A0-8635-31504F01042A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7152AC25-F5B4-487B-A4A5-EDFD124936DD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7152AC25-F5B4-487B-A4A5-EDFD124936DD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7152AC25-F5B4-487B-A4A5-EDFD124936DD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7152AC25-F5B4-487B-A4A5-EDFD124936DD}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

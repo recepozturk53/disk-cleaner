@@ -8,10 +8,19 @@
     <UseWPF>true</UseWPF>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <RootNamespace>DevDiskCleaner.App</RootNamespace>
+    <!-- Plan §9: asInvoker. Yönetici yetkisini yalnızca yardımcı süreç ister. -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\DevDiskCleaner.Core\DevDiskCleaner.Core.csproj" />
+    <!-- Yardımcı süreç uygulamanın yanına kopyalanır (ElevatedProcessLauncher onu
+         AppContext.BaseDirectory içinde arar, PATH'te değil). ReferenceOutputAssembly
+         kapalı: App, Elevated'ın türlerine karşı derlenmez, yalnızca çıktısını taşır. -->
+    <ProjectReference Include="..\DevDiskCleaner.Elevated\DevDiskCleaner.Elevated.csproj"
+                      ReferenceOutputAssembly="false"
+                      OutputItemType="Content"
+                      CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

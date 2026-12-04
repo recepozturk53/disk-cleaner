@@ -50,15 +50,83 @@ public sealed class BuiltInRulesTests
     {
         var ruleSet = await LoadBuiltInAsync();
 
-        // Faz 4 Moderate/Sensitive hedefleri getirdi, ama hepsi tespite bağlı: hangi
-        // NDK sürümünün kullanıldığını, hangi imajın bir AVD'ye bağlı olduğunu
-        // bilmeden silmek veri veya build kaybı demek (plan §5). Detector'ı olmayan
-        // riskli bir hedef, kural dosyasına yanlışlıkla eklenmiş sayılır.
+        // Faz 4 Moderate/Sensitive hedefleri getirdi: hangi NDK sürümünün
+        // kullanıldığını, hangi imajın bir AVD'ye bağlı olduğunu bilmeden silmek veri
+        // veya build kaybı demek (plan §5). Bu yüzden kullanıcı araçlarına ait riskli
+        // hedefler tespite bağlıdır.
+        //
+        // Faz 5'in yönetici hedefleri (plan §9) tek istisnadır ve başka bir kapıdan
+        // geçer: tespit edilecek "kullanılan sürüm" yok, bunun yerine ayrı
+        // yükseltilmiş süreç + UAC istemi + varsayılan işaretsizlik korur. Bu yüzden
+        // koşul "detector VEYA yükseltme gerektiren, varsayılan kapalı hedef".
         Assert.All(
             ruleSet.Targets.Where(target => target.Risk != RiskLevel.Safe),
-            target => Assert.False(
-                string.IsNullOrWhiteSpace(target.Detector),
-                $"{target.Id}: Safe olmayan hedefin detector'ı yok"));
+            target => Assert.True(
+                !string.IsNullOrWhiteSpace(target.Detector)
+                    || (target.RequiresElevation && !target.EnabledByDefault),
+                $"{target.Id}: Safe olmayan hedefin ne detector'ı var ne de "
+                + "varsayılan kapalı bir yönetici hedefi"));
+    }
+
+    [Fact]
+    public async Task ElevatedTargetsAreNeverSelectedByDefaultAndSayWhyAdminIsNeeded()
+    {
+        var ruleSet = await LoadBuiltInAsync();
+
+        var elevated = ruleSet.Targets.Where(target => target.RequiresElevation).ToArray();
+
+        // Faz 5 yönetici hedefleri getirdi; hiçbiri sessizce seçili gelmez.
+        Assert.NotEmpty(elevated);
+
+        Assert.All(elevated, target =>
+        {
+            Assert.False(target.IsSelectedByDefault, target.Id);
+
+            // Kullanıcı neden UAC istemi göreceğini hedefin metninden anlamalı.
+            Assert.Contains("Yönetici izni istenir", target.Consequence, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task IrreversibleComponentStoreResetIsSensitiveAndWarnsLoudly()
+    {
+        var ruleSet = await LoadBuiltInAsync();
+
+        var reset = Assert.Single(
+            ruleSet.Targets.Where(target => target.Id == "windows.component-store-reset"));
+
+        // Plan §12: DISM /ResetBase geri alınamaz, varsayılan olmaz, yalnızca açık
+        // onayla çalışır — ve "geri alınamaz" uyarısı metinde açıkça yazılı olmalı.
+        Assert.Equal(RiskLevel.Sensitive, reset.Risk);
+        Assert.True(reset.RequiresExplicitConsent);
+        Assert.True(reset.RequiresElevation);
+        Assert.False(reset.EnabledByDefault);
+        Assert.False(reset.IsSelectedByDefault);
+        Assert.Contains("GERİ ALINAMAZ", reset.Consequence, StringComparison.Ordinal);
+
+        // Araç komutu kullanılır; klasörü elle silmeye fallback YOK (WinSxS'e elle
+        // dokunmak sistemi bozar).
+        var method = Assert.IsType<CleanupMethod.ToolCommand>(reset.Method);
+
+        Assert.Equal("dism.exe", method.Exe);
+        Assert.Null(method.Fallback);
+        Assert.Null(method.MeasuredPath);
+    }
+
+    [Fact]
+    public async Task WindowsTempClearsContentsButNeverTheWindowsFolderItself()
+    {
+        var ruleSet = await LoadBuiltInAsync();
+
+        var temp = Assert.Single(ruleSet.Targets.Where(target => target.Id == "windows.temp"));
+        var method = Assert.IsType<CleanupMethod.ClearDirectoryContents>(temp.Method);
+
+        // Plan §8: önbellek/geçici hedeflerde klasör bırakılır, içi boşaltılır.
+        var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+
+        Assert.NotEqual(windows, method.Path, StringComparer.OrdinalIgnoreCase);
+        Assert.StartsWith(windows, method.Path, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith(Path.DirectorySeparatorChar + "Temp", method.Path, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -1,24 +1,28 @@
 using System.Diagnostics;
 using DevDiskCleaner.Cli;
 using DevDiskCleaner.Core.Detectors;
+using DevDiskCleaner.Core.Elevation;
 using DevDiskCleaner.Core.Execution;
 using DevDiskCleaner.Core.Planning;
+using DevDiskCleaner.Core.Reporting;
 using DevDiskCleaner.Core.Rules;
 using DevDiskCleaner.Core.Safety;
+using DevDiskCleaner.Core.Settings;
 using DevDiskCleaner.Core.Scanning;
 
-// Faz 3: varsayılan davranış hâlâ dry-run. Silme YALNIZCA --execute ile ve yalnızca
+// Faz 5: varsayılan davranış hâlâ dry-run. Silme YALNIZCA --execute ile ve yalnızca
 // Safe hedeflerde yapılır; hassas hedef için ek olarak --yes-sensitive gerekir.
+// Yönetici hedefleri ayrı yükseltilmiş süreçte çalışır ve yalnızca --elevate ile.
 
 if (args.Any(argument => argument is "-h" or "--help" or "/?"))
 {
     Console.WriteLine("""
-        DevDiskCleaner — tarayıcı ve temizleyici (Faz 3)
+        DevDiskCleaner — tarayıcı ve temizleyici (Faz 5)
 
         Kullanım:
-          ddc [--rules <dosya>] [--timeout <saniye>]
+          ddc [--rules <dosya>] [--timeout <saniye>] [--report <dosya>]
           ddc --paths <klasör> [<klasör> ...] [--timeout <saniye>]
-          ddc --execute [--yes-sensitive] [--proceed-locked] [--rules <dosya>]
+          ddc --execute [--yes-sensitive] [--elevate] [--proceed-locked]
           ddc [--projects <klasör> ...]
 
         Varsayılan olarak gömülü kurallar + %APPDATA%\DevDiskCleaner\rules.json
@@ -31,6 +35,13 @@ if (args.Any(argument => argument is "-h" or "--help" or "/?"))
         --projects: Android NDK gereksiniminin aranacağı proje kökleri. Verilmezse
           kullanıcı profili taranır. Gereksinim bulunamazsa HİÇBİR NDK sürümü
           silinmez — "en yeni sürümü tut" varsayımı yapılmaz.
+
+        --report <dosya>: raporu dosyaya da yazar (dry-run modunda dry-run raporu,
+          --execute ile sonuç raporu). Biçim uzantıdan türetilir: .json, .md, .txt.
+        --report-format <txt|md|json>: biçimi açıkça belirler.
+        --elevate: yönetici gerektiren hedefleri ayrı yükseltilmiş yardımcı sürece
+          devreder (UAC istemi çıkar). Verilmezse o hedefler atlanır; uygulama
+          kendini asla sessizce yükseltmez.
 
         Silme geri alınamaz; geri dönüşüm kutusuna taşınmaz. İptal için Ctrl+C.
         """);
@@ -46,6 +57,9 @@ var readingProjects = false;
 var execute = false;
 var includeSensitive = false;
 var proceedLocked = false;
+var elevate = false;
+string? reportPath = null;
+ReportFormat? reportFormat = null;
 
 for (var index = 0; index < args.Length; index++)
 {
@@ -105,6 +119,38 @@ for (var index = 0; index < args.Length; index++)
             readingProjects = false;
             break;
 
+        case "--elevate":
+            elevate = true;
+            readingPaths = false;
+            readingProjects = false;
+            break;
+
+        case "--report":
+            if (index + 1 >= args.Length)
+            {
+                Console.Error.WriteLine("--report için bir dosya yolu gerekir.");
+                return 2;
+            }
+
+            reportPath = Path.GetFullPath(args[index + 1]);
+            index++;
+            readingPaths = false;
+            readingProjects = false;
+            break;
+
+        case "--report-format":
+            if (index + 1 >= args.Length || !TryParseFormat(args[index + 1], out var parsedFormat))
+            {
+                Console.Error.WriteLine("--report-format için txt, md veya json gerekir.");
+                return 2;
+            }
+
+            reportFormat = parsedFormat;
+            index++;
+            readingPaths = false;
+            readingProjects = false;
+            break;
+
         default:
             if (readingProjects)
             {
@@ -131,6 +177,20 @@ Console.CancelKeyPress += (_, eventArgs) =>
     Console.WriteLine();
     Console.WriteLine("İptal isteniyor...");
 };
+
+// Ayarlar kolaylık tercihleridir ve hiçbir güvenlik kapısını gevşetmez; bozuk
+// dosya varsayılanlara düşer ve sebebi yazılır.
+var settingsStore = SettingsStore.CreateDefault();
+var settings = await settingsStore.LoadAsync(cancellation.Token);
+
+if (settingsStore.LastError is { } settingsError)
+{
+    Console.Error.WriteLine($"ayar uyarısı · {settingsError}");
+}
+
+// Komut satırı ayardan üstündür: kullanıcı o an ne yazdıysa o geçerli.
+timeout ??= settings.TargetTimeout;
+reportFormat ??= FormatFromExtension(reportPath) ?? settings.ReportFormat;
 
 Console.WriteLine(execute
     ? "DevDiskCleaner — SİLME MODU. Silinen dosyalar geri getirilemez."
@@ -170,7 +230,7 @@ if (ruleSet.Targets.Count == 0)
 var guard = new PathGuard(PlanBuilder.CreateScope(ruleSet.Targets));
 var builder = new PlanBuilder(
     new DirectoryScanner(new Win32DiskUsageReader()),
-    maxParallelTargets: null,
+    maxParallelTargets: settings.ScanParallelism,
     // Detector'lar olmadan Moderate/Sensitive hedefler kararsız kalır ve silinmez
     // (plan §5). Proje kökü verilmezse kullanıcı profili taranır.
     DetectorRegistry.CreateDefault(
@@ -276,6 +336,19 @@ if (unreliable.Length > 0)
 
 if (!execute)
 {
+    if (reportPath is not null)
+    {
+        // Dry-run raporu: ne silinecek, neden güvenli, sonucu ne (plan §7 adım 4).
+        var dryRunSelection = new CleanupSelection(plan.PresentTargets);
+
+        await ReportWriter.WriteToFileAsync(
+            reportPath,
+            ReportWriter.WriteDryRun(dryRunSelection, reportFormat.Value),
+            cancellation.Token);
+
+        Console.WriteLine($"Rapor yazıldı: {reportPath}");
+    }
+
     return unreliable.Length > 0 || plan.Cancelled ? 1 : 0;
 }
 
@@ -324,12 +397,33 @@ Console.WriteLine($"{selection.Targets.Count} hedef silinecek · "
 
 var journal = ExecutionJournal.CreateDefault();
 
+// ★ Yönetici hedefleri yalnızca --elevate ile devredilir. Bayrak yoksa broker
+// verilmez ve o hedefler atlanır: uygulama kendini sessizce yükseltmez (plan §9).
+IElevationBroker? elevationBroker = null;
+
+if (elevate)
+{
+    var launcher = new ElevatedProcessLauncher();
+
+    if (launcher.IsAvailable)
+    {
+        elevationBroker = new NamedPipeElevationBroker(launcher, rulesPath);
+    }
+    else
+    {
+        Console.Error.WriteLine(
+            $"Uyarı: yükseltilmiş yardımcı süreç bulunamadı ({launcher.ExecutablePath}). "
+            + "Yönetici gerektiren hedefler atlanacak.");
+    }
+}
+
 var runner = new CleanupRunner(
     new FileSystemExecutor(guard, new Win32DiskUsageReader()),
     new CommandExecutor(),
     new PreflightChecks(guard, new RestartManagerLockDetector()),
     journal,
-    new DriveFreeSpaceReader());
+    new DriveFreeSpaceReader(),
+    elevationBroker);
 
 var executionReport = await runner.ExecuteAsync(selection, progress: null, cancellation.Token);
 
@@ -357,6 +451,16 @@ if (journal.LastError is { } journalError)
     Console.Error.WriteLine($"Uyarı: günlük yazılamadı — {journalError}");
 }
 
+if (reportPath is not null)
+{
+    await ReportWriter.WriteToFileAsync(
+        reportPath,
+        ReportWriter.WriteResult(executionReport, reportFormat.Value),
+        CancellationToken.None);
+
+    Console.WriteLine($"Rapor yazıldı: {reportPath}");
+}
+
 var problems = executionReport.Problems.ToArray();
 
 if (problems.Length > 0)
@@ -365,6 +469,36 @@ if (problems.Length > 0)
 }
 
 return problems.Length > 0 || executionReport.Cancelled ? 1 : 0;
+
+static bool TryParseFormat(string value, out ReportFormat format)
+{
+    switch (value.ToLowerInvariant())
+    {
+        case "txt" or "text" or "plain":
+            format = ReportFormat.PlainText;
+            return true;
+        case "md" or "markdown":
+            format = ReportFormat.Markdown;
+            return true;
+        case "json":
+            format = ReportFormat.Json;
+            return true;
+        default:
+            format = ReportFormat.PlainText;
+            return false;
+    }
+}
+
+// Uzantı biçimi belirler: kullanıcı .json yazdıysa düz metin yazmak şaşırtıcı olur.
+static ReportFormat? FormatFromExtension(string? path) => path is null
+    ? null
+    : Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".json" => ReportFormat.Json,
+        ".md" => ReportFormat.Markdown,
+        ".txt" => ReportFormat.PlainText,
+        _ => null
+    };
 
 static string Describe(ScannedTarget scanned) => scanned.Status switch
 {

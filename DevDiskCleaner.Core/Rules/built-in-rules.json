@@ -371,6 +371,57 @@
       "method": { "type": "ClearDirectoryContents" },
       "safetyRationale": "Çökmüş programların bellek dökümleri; yalnızca hata ayıklama için tutulur.",
       "consequence": "Geçmiş bir çökmeyi inceleme imkânı kaybedilir."
+    },
+    {
+      "id": "windows.temp",
+      "displayName": "Windows geçici klasörü (sistem)",
+      "category": "Yönetici Hedefleri",
+      "risk": "Safe",
+      "requiresElevation": true,
+      "path": "%SystemRoot%\\Temp",
+      "method": { "type": "ClearDirectoryContents" },
+      "safetyRationale": "Sistem hizmetlerinin ve kurulumların ürettiği geçici dosyalar. Windows bu klasörün içeriğinin her an silinebileceğini varsayar; klasörün kendisi bırakılır.",
+      "consequence": "Yürüyen bir kurulum veya güncelleme geçici dosyasını kaybedip baştan başlayabilir. Yönetici izni istenir."
+    },
+    {
+      "id": "windows.update-download",
+      "displayName": "Windows Update indirme önbelleği",
+      "category": "Yönetici Hedefleri",
+      "risk": "Moderate",
+      "requiresElevation": true,
+      "enabledByDefault": false,
+      "path": "%SystemRoot%\\SoftwareDistribution\\Download",
+      "method": { "type": "ClearDirectoryContents" },
+      "safetyRationale": "İndirilmiş güncelleme paketlerinin kopyası. Kurulu güncellemeler burada tutulmaz; Windows gerekirse yeniden indirir.",
+      "consequence": "Bekleyen güncellemeler yeniden indirilir (bağlantıya göre uzun sürebilir). Güncelleme hizmeti çalışıyorsa bazı dosyalar kilitli kalır ve atlanır. Yönetici izni istenir."
+    },
+    {
+      "id": "windows.cbs-logs",
+      "displayName": "Bileşen deposu günlükleri (CBS)",
+      "category": "Yönetici Hedefleri",
+      "risk": "Moderate",
+      "requiresElevation": true,
+      "enabledByDefault": false,
+      "path": "%SystemRoot%\\Logs\\CBS",
+      "method": { "type": "ClearDirectoryContents" },
+      "safetyRationale": "Bileşen deposu işlemlerinin metin günlükleri. Sistem bileşeninin kendisi değil, yalnızca kaydı; Windows yeni günlük üretir.",
+      "consequence": "Geçmiş bir güncelleme hatasını bu günlüklerden inceleme imkânı kaybedilir. Etkin günlük dosyası kilitli olabilir ve atlanır. Yönetici izni istenir."
+    },
+    {
+      "id": "windows.component-store-reset",
+      "displayName": "Bileşen deposunu sıkıştır (DISM /ResetBase)",
+      "category": "Yönetici Hedefleri",
+      "risk": "Sensitive",
+      "requiresElevation": true,
+      "enabledByDefault": false,
+      "requiresExplicitConsent": true,
+      "method": {
+        "type": "ToolCommand",
+        "exe": "dism.exe",
+        "args": "/Online /Cleanup-Image /StartComponentCleanup /ResetBase /Quiet"
+      },
+      "safetyRationale": "WinSxS'teki güncellemelerin eski sürümleri kaldırılır. Kurulu bileşenler ve çalışan sistem korunur; yalnızca geri dönülebilirlik verisi atılır.",
+      "consequence": "GERİ ALINAMAZ: bu işlemden önce yüklenmiş güncellemeler artık kaldırılamaz ve Denetim Masası'ndaki güncelleme geçmişi kısalır. Ayrıca işlem uzun sürer ve yarıda kesilmemelidir. Yönetici izni istenir."
     }
   ]
 }
