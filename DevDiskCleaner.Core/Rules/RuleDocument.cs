@@ -103,7 +103,7 @@ public sealed class RuleMethodDefinition
 {
     /// <summary>
     /// <c>ClearDirectoryContents</c>, <c>DeleteDirectory</c>, <c>DeleteFiles</c>,
-    /// <c>ToolCommand</c> veya <c>KeepVersions</c>.
+    /// <c>ToolCommand</c>, <c>ItemCommand</c>, <c>ItemPaths</c> veya <c>KeepVersions</c>.
     /// </summary>
     [JsonPropertyName("type")]
     public string? Type { get; set; }

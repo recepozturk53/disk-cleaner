@@ -46,13 +46,96 @@ public sealed class BuiltInRulesTests
     }
 
     [Fact]
-    public async Task Phase2ShipsOnlySafeTargets()
+    public async Task RiskierThanSafeTargetsAlwaysRequireADetector()
     {
         var ruleSet = await LoadBuiltInAsync();
 
-        // Plan §11 Faz 2: gömülü varsayılanlar yalnızca Safe hedefler. Moderate ve
-        // Sensitive hedefler detector'lara bağlı olduğu için Faz 4'te eklenir.
-        Assert.All(ruleSet.Targets, target => Assert.Equal(RiskLevel.Safe, target.Risk));
+        // Faz 4 Moderate/Sensitive hedefleri getirdi, ama hepsi tespite bağlı: hangi
+        // NDK sürümünün kullanıldığını, hangi imajın bir AVD'ye bağlı olduğunu
+        // bilmeden silmek veri veya build kaybı demek (plan §5). Detector'ı olmayan
+        // riskli bir hedef, kural dosyasına yanlışlıkla eklenmiş sayılır.
+        Assert.All(
+            ruleSet.Targets.Where(target => target.Risk != RiskLevel.Safe),
+            target => Assert.False(
+                string.IsNullOrWhiteSpace(target.Detector),
+                $"{target.Id}: Safe olmayan hedefin detector'ı yok"));
+    }
+
+    [Fact]
+    public async Task SensitiveTargetsAreNeverSelectedByDefault()
+    {
+        var ruleSet = await LoadBuiltInAsync();
+
+        // Kabul kriteri 7.
+        Assert.All(
+            ruleSet.Targets.Where(target => target.Risk == RiskLevel.Sensitive),
+            target =>
+            {
+                Assert.False(target.IsSelectedByDefault, target.Id);
+                Assert.True(target.NeedsExplicitConsent, target.Id);
+            });
+    }
+
+    [Fact]
+    public async Task DockerVolumesAreItemizedAndNeverPruned()
+    {
+        var ruleSet = await LoadBuiltInAsync();
+
+        var volumes = Assert.Single(ruleSet.Targets.Where(target => target.Id == "docker.volumes"));
+
+        // ★ Plan §5: oturumda "kullanılmıyor" görünen 36 volume'den bazıları gerçek
+        // veritabanı verisiydi. Bu hedef toplu silinemez.
+        Assert.Equal(RiskLevel.Sensitive, volumes.Risk);
+        Assert.True(volumes.ItemizedConsent);
+
+        var method = Assert.IsType<CleanupMethod.ItemCommand>(volumes.Method);
+
+        Assert.Contains(CleanupMethod.ItemCommand.ItemPlaceholder, method.Arguments, StringComparison.Ordinal);
+        Assert.DoesNotContain("prune", method.Arguments, StringComparison.OrdinalIgnoreCase);
+
+        // Hiçbir Docker hedefi volume prune çağırmamalı.
+        Assert.All(
+            ruleSet.Targets.Where(target => target.Category == "Docker"),
+            target => Assert.False(
+                target.Method is CleanupMethod.ToolCommand command
+                && command.Arguments.Contains("volume", StringComparison.OrdinalIgnoreCase)
+                && command.Arguments.Contains("prune", StringComparison.OrdinalIgnoreCase),
+                $"{target.Id}: docker volume prune kullanılmaz"));
+    }
+
+    [Fact]
+    public async Task DockerTargetsNeverTouchVirtualDiskFiles()
+    {
+        var ruleSet = await LoadBuiltInAsync();
+
+        // Plan §5: elle .vhdx silmek yasak — bozulma riski. Docker hedefleri
+        // yalnızca Docker'ın kendi komutlarıyla çalışır.
+        Assert.All(
+            ruleSet.Targets.Where(target => target.Category == "Docker"),
+            target =>
+            {
+                Assert.True(
+                    target.Method is CleanupMethod.ToolCommand or CleanupMethod.ItemCommand,
+                    $"{target.Id}: Docker hedefi komutla çalışmalı");
+
+                Assert.All(target.Method.AffectedPaths, path => Assert.DoesNotContain(
+                    ".vhdx",
+                    path,
+                    StringComparison.OrdinalIgnoreCase));
+            });
+    }
+
+    [Fact]
+    public async Task AndroidNdkTargetKeepsVersionsInsteadOfDeletingRoot()
+    {
+        var ruleSet = await LoadBuiltInAsync();
+
+        var ndk = Assert.Single(ruleSet.Targets.Where(target => target.Id == "android.ndk"));
+
+        // ★ Kabul kriteri 6: sürüm seçimi detector'a ait. Hedef kökü doğrudan silen
+        // bir yöntem kullanırsa kullanımdaki sürüm de giderdi.
+        Assert.IsType<CleanupMethod.KeepVersions>(ndk.Method);
+        Assert.Equal("AndroidSdk", ndk.Detector);
     }
 
     [Fact]
@@ -125,8 +208,14 @@ public sealed class BuiltInRulesTests
     {
         var ruleSet = await LoadBuiltInAsync();
 
-        // Yolu olmayan hedef taranamaz ve kapsama (RuleScope) katkı vermez.
-        Assert.All(ruleSet.Targets, target => Assert.NotEmpty(target.Method.AffectedPaths));
+        // Yolu olmayan hedef taranamaz ve kapsama (RuleScope) katkı vermez — bu
+        // yüzden dosya silen her hedefin en az bir yolu olmalı. Komutla çalışan
+        // hedefler (Docker) bilinçli olarak yolsuzdur: Docker'ın verisi .vhdx içinde
+        // ve ona elle dokunmak yasak (plan §5), silme işini Docker'ın kendisi yapar.
+        Assert.All(
+            ruleSet.Targets.Where(target => target.Method
+                is not (CleanupMethod.ToolCommand or CleanupMethod.ItemCommand)),
+            target => Assert.NotEmpty(target.Method.AffectedPaths));
     }
 
     [Fact]

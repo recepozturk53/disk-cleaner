@@ -41,6 +41,25 @@ public sealed class DeletionTally
     }
 
     /// <summary>
+    /// Başka bir sayacın sonuçlarını bu sayaca ekler. Tek hedef birden fazla parça
+    /// hâlinde silindiğinde (tek tek onaylanan öğeler) kullanılır.
+    /// </summary>
+    /// <param name="other">Eklenecek sayaç.</param>
+    /// <remarks>
+    /// İlk hata korunur: kullanıcıya yüzlerce aynı mesaj değil, sayı ve bir örnek
+    /// gösterilir.
+    /// </remarks>
+    public void Absorb(DeletionTally other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+
+        FreedBytes += other.FreedBytes;
+        DeletedFiles += other.DeletedFiles;
+        FailedFiles += other.FailedFiles;
+        FirstError ??= other.FirstError;
+    }
+
+    /// <summary>
     /// Sayaçları sonuca çevirir: hiç hata yoksa başarı, bir kısmı silinemediyse
     /// kısmi başarı, hiçbir şey silinemediyse hata.
     /// </summary>

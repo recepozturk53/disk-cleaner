@@ -209,6 +209,50 @@
                                            TextWrapping="Wrap"
                                            Text="{Binding Notes}"
                                            Visibility="{Binding HasNotes, Converter={StaticResource BoolToVisibility}}" />
+                                <!-- Detector açıklaması (plan §5): Docker kapalıysa "ölçülemedi"
+                                     ve "Docker'ı açın" buradan görünür (kabul kriteri 5);
+                                     korunan NDK sürümü de burada yazar. -->
+                                <TextBlock Margin="0,3,0,0"
+                                           FontSize="11.5"
+                                           Foreground="#1C5D8C"
+                                           TextWrapping="Wrap"
+                                           Text="{Binding DetectionNote}"
+                                           Visibility="{Binding HasDetectionNote, Converter={StaticResource BoolToVisibility}}" />
+                                <!-- ★ Tek tek onay (plan §5 Docker volume kuralı): her öğe
+                                     adıyla, boyutuyla ve son kullanımıyla listelenir ve
+                                     hiçbiri varsayılan işaretli gelmez. -->
+                                <ItemsControl Margin="22,5,0,0"
+                                              ItemsSource="{Binding Items}"
+                                              Visibility="{Binding HasItems, Converter={StaticResource BoolToVisibility}}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Margin="0,2,0,4">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <CheckBox VerticalAlignment="Center"
+                                                              Margin="0,0,8,0"
+                                                              IsChecked="{Binding IsApproved, Mode=TwoWay}" />
+                                                    <TextBlock FontSize="12.5"
+                                                               Foreground="#17212B"
+                                                               Text="{Binding DisplayName}" />
+                                                    <TextBlock Margin="10,0,0,0"
+                                                               FontSize="12"
+                                                               Foreground="#2D6A4F"
+                                                               Text="{Binding SizeText}" />
+                                                    <TextBlock Margin="10,0,0,0"
+                                                               FontSize="11.5"
+                                                               Foreground="#6A7784"
+                                                               Text="{Binding LastUsedText}" />
+                                                </StackPanel>
+                                                <TextBlock Margin="24,1,0,0"
+                                                           FontSize="11.5"
+                                                           Foreground="#7A6300"
+                                                           TextWrapping="Wrap"
+                                                           Text="{Binding Detail}"
+                                                           Visibility="{Binding HasDetail, Converter={StaticResource BoolToVisibility}}" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                                 <TextBlock Margin="0,3,0,0"
                                            FontSize="12"
                                            FontWeight="SemiBold"

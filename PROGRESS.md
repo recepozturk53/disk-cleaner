@@ -10,11 +10,11 @@ Fazları `/adim fazN` ile ilerletiyoruz; her faz `dotnet build -warnaserror` +
 | 1 | İskelet (temel güvenlik) | ✅ |
 | 2 | Kurallar ve tarama | ✅ |
 | 3 | Yürütme | ✅ |
-| 4 | Detector'lar | ⬜ |
+| 4 | Detector'lar | ✅ |
 | 5 | Yükseltme ve cila | ⬜ |
 | 6 | Dağıtım | ⬜ |
 
-Son doğrulama: build ✅ (0 uyarı, `-warnaserror`) · test ✅ 201/201.
+Son doğrulama: build ✅ (0 uyarı, `-warnaserror`) · test ✅ 276/276.
 
 ---
 
@@ -329,3 +329,183 @@ işaretle → onay ekranı → `CleanupSelection` → `CleanupRunner`.
   ve kendisi kapatıp yeniden tarıyor. Plandan sapma değil, §8'in "uygulama kendi
   inisiyatifiyle süreç öldürmez" kuralının uygulanması — ama planda yazan seçenek
   listesi bu hâliyle iki maddeli.
+
+## Faz 4 — Detector'lar ✅
+
+Çıktı: Moderate/Sensitive hedefler + akıllı koruma. Artık uygulama "hangi klasör
+büyük" değil **"hangisi kullanımda"** sorusunu cevaplıyor.
+
+### Detector sözleşmesi (plan §5)
+
+- `Core/Detectors/IToolDetector.cs` — hedefi inceler, **hiçbir şey silmez ve
+  değiştirmez**; istisna fırlatmaz (okunamayan durum sonuç olarak döner).
+- `Core/Detectors/DetectionStatus.cs` — Detected / NotInstalled / **Unavailable** /
+  Inconclusive. ★ `NotInstalled` ("araç yok", güvenilir cevap) ile `Unavailable`
+  ("araç var, soramadım") bilinçli olarak ayrı: kabul kriteri 5 bu ayrımdır.
+- `Core/Detectors/DetectionResult.cs` — korunacak sürümler, tek tek onaylanacak
+  öğeler, kullanıcıya gösterilecek not. **Varsayılan güvenli:** detector bir şeyi
+  silinebilir kılmak için *açıkça* söylemeli; sessiz kalması "sil" değil.
+  `WithKeep` boş küme verilirse sonucu `Inconclusive`'e çevirir.
+- `Core/Detectors/DetectedItem.cs` — ad + boyut + son kullanım + yol. Boyut `long?`:
+  `0` ("boş") ile `null` ("bilmiyorum") karışmaz.
+- `Core/Detectors/DetectorRegistry.cs` — ad → detector. ★ **Tanınmayan detector adı
+  hedefi silinebilir yapmaz** (`Inconclusive`); alternatifi kuralın güvenlik amacını
+  tersine çevirirdi. Detector istisna fırlatırsa hedef atlanır, tarama durmaz;
+  iptal yutulmaz.
+- `Core/Execution/ICommandRunner.cs` — `CommandExecutor` arkasına arayüz; detector
+  testleri gerçek `docker`/`uv` çağırmaz (plan §10).
+- `Core/Detectors/DirectorySizeProbe.cs` — öğe boyutları her zaman `AllocatedBytes`.
+
+### AndroidSdkDetector — kabul kriteri 6
+
+- `AndroidProjectScanner.cs` — plan §5'in sırası: `android/build.gradle`'daki sabit
+  `ndkVersion` → `ReactAndroid/gradle.properties` → RN sürümünden gömülü eşleme.
+  **Birden fazla projenin gereksinimi toplanır, birleşimi korunur.** `android`
+  klasörü görülünce o dalın içine inilmez (`node_modules` taranmaz).
+- `ReactNativeNdkMap.cs` + `react-native-ndk-map.json` (gömülü) — RN → NDK tablosu.
+  Tabloda olmayan yeni sürüm için en yakın **küçük-eşit** girdi kullanılır: tahmin
+  yukarı yapılmaz, fazladan sürüm korunur (fazladan sürüm silinmez).
+- `AvdInventory.cs` — her AVD'nin `config.ini` → `image.sysdir.1`. Varyant adı **tam**
+  eşleşir (`google_apis` ≠ `google_apis_playstore`). `ProtectedAvdFiles`:
+  `userdata-qemu.img.qcow2`, `sdcard.img` vb. listeye hiç alınmaz.
+- `AndroidSdkDetector.cs` — üç hedefi ayrı ele alır (`…ndk`, `…system-images`,
+  `…snapshot`). Silmeyi reddettiği durumlar: proje kökü tanımsız, hiçbir projeden
+  gereksinim türetilemedi, **gereken sürüm kurulu değil**, bir AVD'nin `config.ini`'si
+  okunamadı, hiç AVD bulunamadı. Hepsinde "en yeniyi tut" varsayımı yapılmaz.
+  Imaj silme **ABI klasörü** düzeyinde: üst klasörü silmek kullanımdaki kardeş
+  varyantı da silerdi.
+
+### DockerDetector — kabul kriteri 5
+
+- ★ **Daemon kontrolü ilk iş:** `docker info --format {{.ServerVersion}}`. Çıkış kodu
+  0 olsa bile sunucu sürümü boşsa `Stopped` → "0 GB" değil **"ölçülemedi + Docker
+  Desktop'ı açıp yeniden tarayın"**. Daemon kapalıyken volume listesi hiç sorulmaz.
+- Çıkış kodu -1 (süreç başlatılamadı) → `NotInstalled`: hedef hiç listelenmez.
+- ★ **Volume itemization:** `volume ls --filter dangling=true` ile tek tek listeler;
+  `docker volume prune` **hiç çağrılmaz** (test bunu zorluyor). Boyut
+  `system df -v`'den gelir; okunamazsa "bilinmiyor" kalır, 0 yazılmaz.
+- `ParseDockerSize` — Docker **SI** öneki kullanır (kB=1000); ikilik varsayılsa
+  raporlanan kazanç %7 şişerdi. Çözülemeyen metin `null`, 0 değil.
+
+### ToolPresenceDetector
+
+Python/Node/IDE/tarayıcı/genel önbellek: yol var mı + `blockingProcesses` çalışıyor
+mu. ★ Kilit **uyarı**, engel değil; metin "uygulama süreç kapatmaz" diyor (plan §8).
+Oturumdaki `uv cache clean` → 300 sn timeout → sebebi `uvx` (MCP sunucusu) senaryosu.
+
+### Yeni yöntem tipleri (kural şeması)
+
+- `CleanupMethod.ItemPaths` — ★ **kökü silemez**, yalnızca onaylanan alt yolları.
+  `DeleteDirectory` yerine var olmak için var: AVD kökü (`.android\avd`) emülatör
+  disklerini içeriyor, kökü silebilen bir yöntemle onay mantığındaki tek bir hata
+  kullanıcının emülatör verisini silerdi.
+- `CleanupMethod.ItemCommand` — öğe başına araç komutu (`docker volume rm {item}`).
+  `RuleLoader` **`{item}` yer tutucusu yoksa hedefi reddeder**: yer tutucusuz komut
+  her öğe için aynı çalışır ve toplu silmeye dönüşür. `AffectedPaths` boş → dosya
+  sistemi üzerinden silinmesi mümkün değil.
+
+### Onay ve yürütme
+
+- `CleanupSelection` — `approvedItems` (hedef id → öğe id'leri). ★ Tek tek onay
+  isteyen hedef için **hiç öğe onaylanmadıysa hedef seçimden çıkar**; detector'ın
+  bulmadığı bir kimlik onaylanmış sayılmaz.
+- `CleanupRunner` — tespit `IsActionable` değilse hedef atlanır ve **sebep raporlanır**.
+  `KeepVersions` artık gerçekten siliyor (`DeleteVersionsExcept`, korunan sürümler
+  rapora/günlüğe yazılır). ★ Gate `target.ItemizedConsent` üzerinde, `Items.Count`
+  üzerinde değil: "onaylanacak öğe yok" sonucu "o zaman hepsini sil" değildir.
+- `ScanStatus.DetectionFailed` — kilitlilikten ayrı yeni durum. "Docker kapalı" ile
+  "dosya kilitli" farklı eylem gerektirir (Docker'ı açmak / süreci kapatmak);
+  tek durumda birleştirmek kullanıcıyı yanlış işe yönlendiriyordu.
+- `PreflightChecks` — `ItemCommand` de komut hedefi sayılır (yolu yok ama işi var).
+- `DeletionTally.Absorb` — öğe başına silmelerin sayaçlarını birleştirir.
+
+### Kural dosyası — 9 yeni hedef (toplam 30)
+
+`android.ndk` (KeepVersions), `android.system-images`, `android.avd.snapshots`
+(ItemPaths + itemized), `docker.builder-cache`, `docker.dangling-images`,
+`docker.stopped-containers`, `docker.volumes` (Sensitive + ItemCommand + itemized),
+`vscode.workspace-storage`, `cursor.workspace-storage`.
+Docker hedeflerinin **hiçbirinin yolu yok**: silme işini Docker'ın kendisi yapar,
+`.vhdx`'e elle dokunulmaz (plan §5).
+
+### UI ve CLI
+
+- `App/ViewModels/DetectedItemViewModel.cs` — öğe satırı; **asla varsayılan işaretli
+  değil**. Boyut ölçülemezse "ölçülemedi".
+- `TargetViewModel` — `Items`, `DetectionNote`, `IsActionable`. `CanSelect` artık
+  tespiti başarısız hedefi **işaretlenemez** kılıyor (hedef listede kalır, sebebi
+  yazar). `MainWindow.xaml` — detector notu + öğe listesi (ad/boyut/son kullanım).
+- `CategoryViewModel` — "tümünü seç" **tek tek onay isteyen hedefleri de atlar**:
+  öğeleri okumadan toplu işaretlemek onayın anlamını yok eder.
+- `MainViewModel.BuildSelection` — onaylanan öğeleri seçime taşır.
+- CLI — `--projects <klasör>...` (NDK gereksiniminin aranacağı kökler), tespit notu,
+  öğe listesi. Tek tek onay isteyen hedefler **sessizce düşmez**, atlandıkları
+  satır satır yazılır: CLI öğe öğe onay toplamıyor ve "hepsini onayla" kısayolu
+  bilinçli olarak yok.
+
+### Testler — 276 test (Faz 3'te 201)
+
+- `Tests/Detectors/AndroidSdkDetectorTests.cs` (13) — ★ **27.1 kuruluyken 28.2 varken
+  27.1 korunur** (kabul kriteri 6), gradle/properties/RN-sürümü üç yol, projelerin
+  birleşimi, proje yok → silme yok, gereken sürüm kurulu değil → silme yok,
+  kullanılmayan imaj listelenir, **varyant adı tam eşleşir**, okunamayan `config.ini`
+  tüm imaj silmeyi engeller, snapshot listelenir ama `userdata-qemu` **asla**.
+- `Tests/Detectors/DockerDetectorTests.cs` (17) — ★ **kapalı daemon = "ölçülemedi"**,
+  daemon ilk kontrol edilir (volume listesi sorulmaz), kurulu değil ≠ kapalı,
+  volume'ler tek tek listelenir, **prune hiç çağrılmaz**, okunamayan liste silmeyi
+  engeller, boyut bilinmemesi listelemeyi engellemez, SI birim ayrıştırma.
+- `Tests/Detectors/DetectionIntegrationTests.cs` (11) — plandan yürütmeye: **kullanılmayan
+  NDK silinir, gereken kalır**; tespit edilemezse hiçbir sürüm silinmez; yalnızca
+  onaylanan imaj silinir; onaysız itemized hedef **hiç yürütülmez**; detector'ın
+  bulmadığı kimlik silme yetkisi vermez; ★ **`itemizedConsent` kaybolsa bile kök
+  hayatta kalır**; onaylanan snapshot silinir, `userdata-qemu` kalır; Docker kapalı →
+  `DetectionFailed` ≠ `Locked`; kurulu olmayan araç listelenmez; volume'ler öğe
+  başına komutla silinir; hassas hedef hâlâ yazılı onay ister.
+- `Tests/Detectors/DetectorRegistryTests.cs` (6), `ReactNativeNdkMapTests.cs` (14),
+  `ToolPresenceDetectorTests.cs` (5), `Tests/Rules/ItemizedRuleSafetyTests.cs` (5).
+- `Tests/Detectors/AndroidFixture.cs` — sahte SDK/proje/AVD ağacı;
+  `FakeCommandRunner.cs` — sahte `docker`.
+- ★ Hiçbir test gerçek sistem yolunu silmez; guard'ın kapsamı her zaman geçici ağaç.
+
+### Bu fazda yakalanan üç şey
+
+1. **`itemizedConsent` kapısı yanlış yerdeydi.** İlk hâlinde `NeedsItemizedConsent`
+   (= kural bayrağı **ve** `Items.Count > 0`) üzerinde duruyordu; detector öğe
+   bulamadığında hedef kökün tamamına uygulanan `DeleteDirectory`'ye düşüyordu —
+   yani AVD kökü silinebilirdi. Kapı kural bayrağına taşındı ve ayrıca `ItemPaths`
+   yöntemi eklendi: artık iki bağımsız savunma var. `ItemizedRuleSafetyTests` ve
+   `ItemizedRootSurvivesEvenWhenTheConsentFlagIsLost` bunu sabitliyor.
+2. **Tespit başarısızlığı `ScanStatus.Locked` olarak raporlanıyordu.** Gerçek makinede
+   CLI çıktısı Docker kapalıyken "ölçülemedi — kilitli" diyordu; kullanıcıyı süreç
+   kapatmaya yönlendiren yanlış bir sebep. `DetectionFailed` durumu eklendi.
+3. **`CommandResult.Message` ayrıştırmaya uygun değildi** (300 karaktere kısaltılıyor
+   ve hata akışıyla birleşiyor). Detector'lar `docker volume ls` çıktısını okuduğu
+   için ayrı `StandardOutput` alanı eklendi.
+
+### Gerçek makinede doğrulandı (dry-run, silme yapılmadı)
+
+- Android: 4,01 GB snapshot bulundu ve **öğe olarak** listelendi; `userdata-qemu`
+  listeye girmedi.
+- Docker kapalıydı → "ölçülemedi — tespit doğrulanamadı · Docker Desktop'ı açıp
+  yeniden tarayın". **Kabul kriteri 5 canlı doğrulandı.**
+- NDK: varsayılan kökte (kullanıcı profili) proje yok → hiçbir sürüm silinmedi.
+  `--projects D:/projects` ile projeler bulundu ve NDK 25.1/26.1/27.0 gereksinimi
+  çıktı; kurulu tek sürüm 27.1 olduğu için detector **silmeyi reddetti**.
+  Kabul kriteri 6'nın korumacı dalı gerçek veride çalıştı.
+
+### Bilinçli ertelenenler
+
+- **Docker volume'ü için `--execute` CLI'dan yapılamaz** (tek tek onay arayüz işi).
+  Yürütme yolu testlerle kapsandı; UI'da öğe kutuları var.
+- **Kullanılmayan IDE eklentileri ekranı yok** — plan §12 bunu kapsam dışı sayıyor
+  (kurulu araç, önbellek değil). `extensions` hiçbir kurala girmedi.
+- **Proje kökü ayarı UI'da yok:** `DetectorRegistry.DefaultProjectRoots()` kullanıcı
+  profilini tarıyor; sürücü kökleri bilinçli olarak eklenmedi (plan §2 performans
+  uyarısı). Projesi profil dışında olan kullanıcıda NDK hedefi hiçbir şey silmez.
+  Kural düzenleyici ve ayarlar Faz 5'te; CLI'da `--projects` zaten var.
+- **`docker rmi <tag>` (etiketli eski imaj, plan §5 tablosunda Moderate)** yazılmadı:
+  hangi etiketin "eski" olduğu kullanıcı kararı, itemization gerektiriyor ve Docker
+  kapalıyken denenemiyor. Kural şeması (`ItemCommand`) bunu şimdiden destekliyor.
+- **`MainViewModel` için birim testi yok** (Faz 2-3 gerekçesi geçerli: test projesi
+  `net8.0`, yalnızca Core'a referans veriyor). Öğe onayı mantığı
+  `CleanupSelection` ve `CleanupRunner` testlerinde kapsanıyor.

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DevDiskCleaner.App.Services;
+using DevDiskCleaner.Core.Detectors;
 using DevDiskCleaner.Core.Execution;
 using DevDiskCleaner.Core.Planning;
 using DevDiskCleaner.Core.Rules;
@@ -51,7 +52,12 @@ public sealed class MainViewModel : ObservableObject
     public MainViewModel()
         : this(
             RuleLoader.CreateDefault(),
-            new PlanBuilder(new DirectoryScanner(new Win32DiskUsageReader())),
+            new PlanBuilder(
+                new DirectoryScanner(new Win32DiskUsageReader()),
+                maxParallelTargets: null,
+                // Detector'lar olmadan Moderate/Sensitive hedefler kararsız kalır
+                // ve silinmez (plan §5).
+                DetectorRegistry.CreateDefault()),
             CreateDefaultExecutor)
     {
     }
@@ -427,13 +433,28 @@ public sealed class MainViewModel : ObservableObject
     /// Kullanıcının işaretlediği hedeflerden seçimi kurar. Yürütmeye yalnızca bu
     /// nesne girer.
     /// </summary>
-    public CleanupSelection BuildSelection() => new(
-        Categories
+    public CleanupSelection BuildSelection()
+    {
+        var selected = Categories
             .SelectMany(category => category.Targets)
             .Where(target => target.IsSelected)
-            .Select(target => target.Scanned),
-        ConfirmationInput,
-        ProceedThroughLocks ? LockPolicy.ProceedAnyway : LockPolicy.Skip);
+            .ToArray();
+
+        // ★ Tek tek onay isteyen hedefler için onaylanan öğeler ayrı taşınır
+        // (plan §5): hedefi işaretlemek içindeki her şeyi onaylamak değildir.
+        var approvedItems = selected
+            .Where(target => target.NeedsItemizedConsent)
+            .ToDictionary(
+                target => target.Scanned.Target.Id,
+                target => target.ApprovedItemIds,
+                StringComparer.OrdinalIgnoreCase);
+
+        return new CleanupSelection(
+            selected.Select(target => target.Scanned),
+            ConfirmationInput,
+            ProceedThroughLocks ? LockPolicy.ProceedAnyway : LockPolicy.Skip,
+            approvedItems);
+    }
 
     private static ICleanupExecutor CreateDefaultExecutor(CleanupPlan plan)
     {

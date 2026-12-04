@@ -18,7 +18,14 @@ public sealed class CleanupSelection
     /// <summary>Hassas hedefler için yazılması gereken onay kelimesi (plan §7).</summary>
     public const string RequiredConfirmationWord = "SİL";
 
+    private static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> EmptyApprovals =
+        new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly IReadOnlySet<string> EmptyItems =
+        new HashSet<string>(StringComparer.Ordinal);
+
     private readonly ScannedTarget[] _targets;
+    private readonly IReadOnlyDictionary<string, IReadOnlySet<string>> _approvedItems;
 
     /// <param name="targets">
     /// Kullanıcının işaretlediği hedefler. <see cref="ScanStatus.NotFound"/> olanlar
@@ -28,14 +35,29 @@ public sealed class CleanupSelection
     /// Kullanıcının yazdığı onay metni; hassas hedef yoksa gereksiz.
     /// </param>
     /// <param name="lockPolicy">Kilitli hedefte ne yapılacağı; varsayılan atla.</param>
+    /// <param name="approvedItems">
+    /// Tek tek onay isteyen hedefler için, hedef kimliği → onaylanan öğe kimlikleri
+    /// (plan §5 Docker volume kuralı). ★ Böyle bir hedef için hiç öğe onaylanmadıysa
+    /// hedef seçimden <b>çıkarılır</b>: "hedefi işaretledim" tek başına "içindeki her
+    /// şeyi sil" demek değildir.
+    /// </param>
     public CleanupSelection(
         IEnumerable<ScannedTarget> targets,
         string? typedConfirmation = null,
-        LockPolicy lockPolicy = LockPolicy.Skip)
+        LockPolicy lockPolicy = LockPolicy.Skip,
+        IReadOnlyDictionary<string, IReadOnlySet<string>>? approvedItems = null)
     {
         ArgumentNullException.ThrowIfNull(targets);
 
-        _targets = [.. targets.Where(target => target.Status != ScanStatus.NotFound)];
+        _approvedItems = approvedItems ?? EmptyApprovals;
+
+        _targets =
+        [
+            .. targets
+                .Where(target => target.Status != ScanStatus.NotFound)
+                .Where(HasApprovedWork)
+        ];
+
         TypedConfirmation = typedConfirmation;
         LockPolicy = lockPolicy;
     }
@@ -51,6 +73,39 @@ public sealed class CleanupSelection
     public IReadOnlyList<ScannedTarget> Targets => [.. _targets
         .OrderBy(target => (int)target.Target.Risk)
         .ThenByDescending(target => target.AllocatedBytes)];
+
+    /// <summary>
+    /// Verilen hedef için onaylanan alt öğeler. Hedef tek tek onay istemiyorsa boş
+    /// küme döner (yöntem kökün tamamına uygulanır).
+    /// </summary>
+    /// <param name="target">Hedef.</param>
+    public IReadOnlySet<string> ApprovedItemsFor(ScannedTarget target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+
+        if (!target.NeedsItemizedConsent)
+        {
+            return EmptyItems;
+        }
+
+        var approved = _approvedItems.GetValueOrDefault(target.Target.Id) ?? EmptyItems;
+
+        // ★ Detector'ın bulmadığı bir kimlik onaylanmış sayılmaz: UI'dan veya kural
+        // dosyasından gelen bir ad, diskte doğrulanmamış bir öğeyi silmeye yetmez.
+        var known = target.Items.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+
+        return approved.Where(known.Contains).ToHashSet(StringComparer.Ordinal);
+    }
+
+    private bool HasApprovedWork(ScannedTarget target)
+    {
+        if (!target.NeedsItemizedConsent)
+        {
+            return true;
+        }
+
+        return ApprovedItemsFor(target).Count > 0;
+    }
 
     /// <summary>Kullanıcının yazdığı onay metni.</summary>
     public string? TypedConfirmation { get; }

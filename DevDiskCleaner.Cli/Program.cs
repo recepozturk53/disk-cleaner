@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using DevDiskCleaner.Cli;
+using DevDiskCleaner.Core.Detectors;
 using DevDiskCleaner.Core.Execution;
 using DevDiskCleaner.Core.Planning;
 using DevDiskCleaner.Core.Rules;
@@ -18,6 +19,7 @@ if (args.Any(argument => argument is "-h" or "--help" or "/?"))
           ddc [--rules <dosya>] [--timeout <saniye>]
           ddc --paths <klasör> [<klasör> ...] [--timeout <saniye>]
           ddc --execute [--yes-sensitive] [--proceed-locked] [--rules <dosya>]
+          ddc [--projects <klasör> ...]
 
         Varsayılan olarak gömülü kurallar + %APPDATA%\DevDiskCleaner\rules.json
         yüklenir, hedefler taranır ve kategori bazında raporlanır. HİÇBİR ŞEY SİLİNMEZ.
@@ -26,6 +28,9 @@ if (args.Any(argument => argument is "-h" or "--help" or "/?"))
         --execute: varsayılan işaretli hedefleri siler. Hassas hedefler varsayılan
           işaretli gelmez; onları da silmek için --yes-sensitive gerekir.
         --proceed-locked: kilitli hedeflerde atlamak yerine dener. Süreç öldürülmez.
+        --projects: Android NDK gereksiniminin aranacağı proje kökleri. Verilmezse
+          kullanıcı profili taranır. Gereksinim bulunamazsa HİÇBİR NDK sürümü
+          silinmez — "en yeni sürümü tut" varsayımı yapılmaz.
 
         Silme geri alınamaz; geri dönüşüm kutusuna taşınmaz. İptal için Ctrl+C.
         """);
@@ -35,7 +40,9 @@ if (args.Any(argument => argument is "-h" or "--help" or "/?"))
 string? rulesPath = null;
 TimeSpan? timeout = null;
 var explicitPaths = new List<string>();
+var projectRoots = new List<string>();
 var readingPaths = false;
+var readingProjects = false;
 var execute = false;
 var includeSensitive = false;
 var proceedLocked = false;
@@ -54,6 +61,7 @@ for (var index = 0; index < args.Length; index++)
             timeout = TimeSpan.FromSeconds(seconds);
             index++;
             readingPaths = false;
+            readingProjects = false;
             break;
 
         case "--rules" or "-r":
@@ -66,28 +74,44 @@ for (var index = 0; index < args.Length; index++)
             rulesPath = args[index + 1];
             index++;
             readingPaths = false;
+            readingProjects = false;
             break;
 
         case "--paths" or "-p":
             readingPaths = true;
+            readingProjects = false;
+            break;
+
+        case "--projects":
+            readingProjects = true;
+            readingPaths = false;
             break;
 
         case "--execute":
             execute = true;
             readingPaths = false;
+            readingProjects = false;
             break;
 
         case "--yes-sensitive":
             includeSensitive = true;
             readingPaths = false;
+            readingProjects = false;
             break;
 
         case "--proceed-locked":
             proceedLocked = true;
             readingPaths = false;
+            readingProjects = false;
             break;
 
         default:
+            if (readingProjects)
+            {
+                projectRoots.Add(Path.GetFullPath(args[index]));
+                break;
+            }
+
             if (!readingPaths)
             {
                 Console.Error.WriteLine($"Tanınmayan argüman: {args[index]}");
@@ -144,7 +168,13 @@ if (ruleSet.Targets.Count == 0)
 }
 
 var guard = new PathGuard(PlanBuilder.CreateScope(ruleSet.Targets));
-var builder = new PlanBuilder(new DirectoryScanner(new Win32DiskUsageReader()));
+var builder = new PlanBuilder(
+    new DirectoryScanner(new Win32DiskUsageReader()),
+    maxParallelTargets: null,
+    // Detector'lar olmadan Moderate/Sensitive hedefler kararsız kalır ve silinmez
+    // (plan §5). Proje kökü verilmezse kullanıcı profili taranır.
+    DetectorRegistry.CreateDefault(
+        projectRoots: projectRoots.Count > 0 ? projectRoots : null));
 
 // Yönlendirilmiş çıktıda satır üzerine yazmak günlüğü okunamaz hale getirir.
 var interactive = !Console.IsOutputRedirected;
@@ -185,13 +215,42 @@ foreach (var category in plan.Categories)
             Console.WriteLine($"    not       : {scanned.DeniedPathCount} yola erişilemedi");
         }
 
+        // Detector açıklaması (plan §5): Docker kapalıysa "ölçülemedi" sebebi,
+        // korunan NDK sürümü, kullanılmayan imaj sayısı buradan görünür.
+        if (scanned.DetectionNote is { Length: > 0 } detectionNote)
+        {
+            Console.WriteLine($"    tespit    : {detectionNote}");
+        }
+
+        if (!scanned.IsActionable)
+        {
+            Console.WriteLine("    tespit    : DOĞRULANAMADI — bu hedef silinmez");
+        }
+
+        // ★ Tek tek onay isteyen öğeler (plan §5): toplu silme olarak sunulmaz.
+        foreach (var item in scanned.Items)
+        {
+            var size = item.AllocatedBytes is { } bytes
+                ? ByteFormatter.Format(bytes)
+                : "ölçülemedi";
+
+            Console.WriteLine($"    öğe       : {item.DisplayName} · {size}");
+        }
+
+        if (scanned.NeedsItemizedConsent)
+        {
+            Console.WriteLine(
+                "    onay      : her öğe ayrı onaylanır; CLI toplu onay vermez, "
+                + "bu hedef için arayüzü kullanın");
+        }
+
         var paths = scanned.Target.Method.AffectedPaths;
         var rejected = paths
             .Where(path => !guard.IsDeletable(path, out _))
             .ToArray();
 
         Console.WriteLine(rejected.Length == 0
-            ? "    guard     : kapsamda — Faz 3'te silinebilir"
+            ? "    guard     : kapsamda"
             : $"    guard     : REDDEDİLDİ — {Reasons(guard, rejected)}");
 
         Console.WriteLine();
@@ -240,6 +299,18 @@ var selection = new CleanupSelection(
     // bayrakla verilmiş sayılır; UI'daki "SİL" kutusunun CLI karşılığı bu.
     includeSensitive ? CleanupSelection.RequiredConfirmationWord : null,
     proceedLocked ? LockPolicy.ProceedAnyway : LockPolicy.Skip);
+
+// ★ Tek tek onay isteyen hedefler seçimden düşer: CLI öğe öğe onay toplamıyor ve
+// "hepsini onayla" kısayolu bilinçli olarak yok (plan §5 Docker volume kuralı).
+// Sessizce düşmemeleri gerekir, yoksa kullanıcı sildiğini sanır.
+var itemized = candidates.Where(scanned => scanned.NeedsItemizedConsent).ToArray();
+
+foreach (var scanned in itemized)
+{
+    Console.WriteLine(
+        $"Atlandı: {scanned.Target.DisplayName} — {scanned.Items.Count} öğenin her biri "
+        + "ayrı onay gerektiriyor, bunun için arayüzü kullanın.");
+}
 
 if (!selection.IsApproved)
 {
@@ -301,6 +372,7 @@ static string Describe(ScannedTarget scanned) => scanned.Status switch
     ScanStatus.PartiallyDenied => $"≥ {ByteFormatter.Format(scanned.AllocatedBytes)} (kısmi ölçüm)",
     ScanStatus.NotFound => "yok (bu makinede kurulu değil)",
     ScanStatus.Locked => "ölçülemedi — kilitli",
+    ScanStatus.DetectionFailed => "ölçülemedi — tespit doğrulanamadı",
     ScanStatus.TimedOut => "ölçülemedi — zaman aşımı",
     ScanStatus.Cancelled => "ölçülemedi — iptal",
     _ => scanned.Status.ToString()

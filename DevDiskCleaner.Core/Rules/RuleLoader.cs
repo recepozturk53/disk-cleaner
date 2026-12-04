@@ -379,6 +379,37 @@ public sealed class RuleLoader
                     fallback);
                 return true;
 
+            case "itempaths":
+                if (!PathExpander.TryExpand(rawPath, out var itemRoot))
+                {
+                    error = $"yol çözümlenemedi: '{rawPath}'";
+                    return false;
+                }
+
+                method = new CleanupMethod.ItemPaths(itemRoot!);
+                return true;
+
+            case "itemcommand":
+                if (string.IsNullOrWhiteSpace(definition.Exe))
+                {
+                    error = "ItemCommand için exe yok";
+                    return false;
+                }
+
+                var itemArguments = definition.Args?.Trim() ?? string.Empty;
+
+                if (!itemArguments.Contains(CleanupMethod.ItemCommand.ItemPlaceholder, StringComparison.Ordinal))
+                {
+                    // Yer tutucu yoksa komut her öğe için aynı çalışır; bu, tek tek
+                    // onayın anlamını yok eder ve toplu silmeye dönüşebilir.
+                    error = $"ItemCommand argümanları {CleanupMethod.ItemCommand.ItemPlaceholder} "
+                        + "yer tutucusunu içermeli";
+                    return false;
+                }
+
+                method = new CleanupMethod.ItemCommand(definition.Exe.Trim(), itemArguments);
+                return true;
+
             case "keepversions":
                 if (!PathExpander.TryExpand(rawPath, out var rootPath))
                 {

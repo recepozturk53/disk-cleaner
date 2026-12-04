@@ -102,6 +102,13 @@ public sealed class CategoryViewModel : ObservableObject
                         continue;
                     }
 
+                    // ★ Tek tek onay isteyen hedef de atlanır (plan §5): kullanıcı
+                    // öğeleri okumadan toplu işaretlemek, onayın anlamını yok eder.
+                    if (select && target.NeedsItemizedConsent)
+                    {
+                        continue;
+                    }
+
                     target.IsSelected = select;
                 }
             }

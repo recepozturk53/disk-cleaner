@@ -232,6 +232,137 @@
       "consequence": "Sonraki test çalıştırması önce tarayıcıları indirir (sürüm başına yüzlerce MB)."
     },
     {
+      "id": "android.ndk",
+      "displayName": "Kullanılmayan Android NDK sürümleri",
+      "category": "Android SDK",
+      "risk": "Moderate",
+      "detector": "AndroidSdk",
+      "path": "%LOCALAPPDATA%\\Android\\Sdk\\ndk",
+      "method": {
+        "type": "KeepVersions"
+      },
+      "safetyRationale": "Projelerinizin gerektirdiği NDK sürümü korunur; gereksinim android/build.gradle veya React Native sürümünden türetilir. \"En yeni sürümü tut\" varsayımı kullanılmaz. Hiçbir projeden gereksinim türetilemezse hiçbir sürüm silinmez.",
+      "consequence": "Silinen bir sürüme ihtiyaç duyan bir proje açarsanız Android Studio o sürümü yeniden indirir (sürüm başına ~1-2 GB)."
+    },
+    {
+      "id": "android.system-images",
+      "displayName": "Hiçbir emülatöre bağlı olmayan system-image'lar",
+      "category": "Android SDK",
+      "risk": "Moderate",
+      "detector": "AndroidSdk",
+      "itemizedConsent": true,
+      "enabledByDefault": false,
+      "path": "%LOCALAPPDATA%\\Android\\Sdk\\system-images",
+      "method": {
+        "type": "ItemPaths"
+      },
+      "safetyRationale": "Her emülatörün config.ini dosyasındaki image.sysdir.1 satırı okunur; yalnızca hiçbir emülatörün referans vermediği imajlar listelenir. Bir emülatörün config.ini'si okunamazsa hiçbir imaj silinmez.",
+      "consequence": "Silinen imajla yeni emülatör kurmak isterseniz SDK Manager onu yeniden indirir (imaj başına 1-5 GB)."
+    },
+    {
+      "id": "android.avd.snapshots",
+      "displayName": "Emülatör snapshot'ları (cold boot)",
+      "category": "Android SDK",
+      "risk": "Moderate",
+      "detector": "AndroidSdk",
+      "itemizedConsent": true,
+      "enabledByDefault": false,
+      "path": "%USERPROFILE%\\.android\\avd",
+      "method": {
+        "type": "ItemPaths"
+      },
+      "safetyRationale": "Yalnızca snapshots klasörü listelenir: kaydedilmiş açılış durumu, türetilmiş veri. Emülatör içindeki kullanıcı verisi (userdata-qemu.img.qcow2, sdcard.img) listeye hiç alınmaz.",
+      "consequence": "Emülatör bir sonraki açılışta cold boot yapar (ilk açılış 30-60 sn daha uzun sürer). Emülatör içindeki uygulamalarınız ve verileriniz kalır."
+    },
+    {
+      "id": "docker.builder-cache",
+      "displayName": "Docker build önbelleği",
+      "category": "Docker",
+      "risk": "Safe",
+      "detector": "Docker",
+      "method": {
+        "type": "ToolCommand",
+        "exe": "docker",
+        "args": "builder prune -af"
+      },
+      "safetyRationale": "Docker'ın kendi komutu kullanılır; yalnızca ara build katmanları silinir. İmajlar, konteynerler ve volume'ler etkilenmez. .vhdx dosyasına elle dokunulmaz (bozulma riski).",
+      "consequence": "Sonraki docker build adımları önbellekten değil baştan çalışır (ilk build belirgin şekilde yavaşlar)."
+    },
+    {
+      "id": "docker.dangling-images",
+      "displayName": "Etiketsiz (dangling) Docker imajları",
+      "category": "Docker",
+      "risk": "Safe",
+      "detector": "Docker",
+      "method": {
+        "type": "ToolCommand",
+        "exe": "docker",
+        "args": "image prune -f"
+      },
+      "safetyRationale": "Yalnızca hiçbir etikete bağlı olmayan imaj katmanları silinir; etiketli imajlarınıza ve çalışan konteynerlere dokunulmaz.",
+      "consequence": "Geri alınamaz; bu katmanlara dayanan bir build yeniden indirme/derleme yapar."
+    },
+    {
+      "id": "docker.stopped-containers",
+      "displayName": "Durmuş Docker konteynerleri",
+      "category": "Docker",
+      "risk": "Moderate",
+      "detector": "Docker",
+      "enabledByDefault": false,
+      "method": {
+        "type": "ToolCommand",
+        "exe": "docker",
+        "args": "container prune -f"
+      },
+      "safetyRationale": "Yalnızca durmuş konteynerler silinir ve bu komut volume'lere dokunmaz: veritabanı verisi volume'de tutulur, konteynerde değil.",
+      "consequence": "Durmuş bir konteyneri yeniden başlatma imkânı kaybedilir; konteyner içinde (volume dışında) tutulmuş dosyalar gider. docker run ile yeniden oluşturulur."
+    },
+    {
+      "id": "docker.volumes",
+      "displayName": "Hiçbir konteynere bağlı olmayan Docker volume'leri",
+      "category": "Docker",
+      "risk": "Sensitive",
+      "detector": "Docker",
+      "requiresExplicitConsent": true,
+      "enabledByDefault": false,
+      "itemizedConsent": true,
+      "method": {
+        "type": "ItemCommand",
+        "exe": "docker",
+        "args": "volume rm {item}"
+      },
+      "safetyRationale": "Hiçbir konteynere bağlı görünmeyen volume'ler tek tek listelenir. Toplu silme (docker volume prune) hiç kullanılmaz: \"kullanılmıyor\" görünen bir volume gerçek veritabanı verisi içerebilir.",
+      "consequence": "GERİ ALINAMAZ. Volume'ler veritabanı verisi içerebilir (ör. ..._postgres_data) — adlarını tek tek inceleyin ve emin olmadığınızı onaylamayın."
+    },
+    {
+      "id": "vscode.workspace-storage",
+      "displayName": "VS Code çalışma alanı geçmişi",
+      "category": "IDE Önbelleği",
+      "risk": "Moderate",
+      "detector": "Ide",
+      "enabledByDefault": false,
+      "path": "%APPDATA%\\Code\\User\\workspaceStorage",
+      "method": {
+        "type": "ClearDirectoryContents"
+      },
+      "safetyRationale": "Proje başına tutulan düzen ve indeks verisi. Ayarlarınız (settings.json), kısayollarınız ve eklentileriniz başka klasörlerdedir ve bu hedefe dahil değildir.",
+      "consequence": "Açtığınız projelerde sekme düzeni, arama geçmişi ve bazı eklenti durumları sıfırlanır; IDE projeyi yeniden indeksler."
+    },
+    {
+      "id": "cursor.workspace-storage",
+      "displayName": "Cursor çalışma alanı geçmişi",
+      "category": "IDE Önbelleği",
+      "risk": "Moderate",
+      "detector": "Ide",
+      "enabledByDefault": false,
+      "path": "%APPDATA%\\Cursor\\User\\workspaceStorage",
+      "method": {
+        "type": "ClearDirectoryContents"
+      },
+      "safetyRationale": "Proje başına tutulan düzen ve indeks verisi. Ayarlar, kısayollar ve eklentiler bu hedefe dahil değildir.",
+      "consequence": "Sekme düzeni ve arama geçmişi sıfırlanır; IDE projeleri yeniden indeksler."
+    },
+    {
       "id": "crashdumps",
       "displayName": "Çökme dökümleri",
       "category": "Geçici Dosyalar",

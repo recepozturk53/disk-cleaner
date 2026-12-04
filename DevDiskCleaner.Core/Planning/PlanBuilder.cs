@@ -1,3 +1,4 @@
+using DevDiskCleaner.Core.Detectors;
 using DevDiskCleaner.Core.Rules;
 using DevDiskCleaner.Core.Safety;
 using DevDiskCleaner.Core.Scanning;
@@ -19,6 +20,7 @@ public sealed class PlanBuilder
     public static readonly TimeSpan DefaultTargetTimeout = TimeSpan.FromMinutes(2);
 
     private readonly DirectoryScanner _scanner;
+    private readonly DetectorRegistry _detectors;
     private readonly int _maxParallelTargets;
 
     /// <param name="scanner">Klasör tarayıcı.</param>
@@ -26,7 +28,15 @@ public sealed class PlanBuilder
     /// Aynı anda taranacak hedef sayısı. Varsayılan, işlemci sayısıyla sınırlı ve en
     /// çok 8: daha fazlası diski kuyruğa sokar, hız kazandırmaz.
     /// </param>
-    public PlanBuilder(DirectoryScanner scanner, int? maxParallelTargets = null)
+    /// <param name="detectors">
+    /// Hedefleri zenginleştiren detector'lar (plan §5); verilmezse
+    /// <see cref="DetectorRegistry.Empty"/> — o zaman <c>detector</c> isteyen her
+    /// hedef kararsız kalır ve silinmez.
+    /// </param>
+    public PlanBuilder(
+        DirectoryScanner scanner,
+        int? maxParallelTargets = null,
+        DetectorRegistry? detectors = null)
     {
         ArgumentNullException.ThrowIfNull(scanner);
 
@@ -38,6 +48,7 @@ public sealed class PlanBuilder
         }
 
         _scanner = scanner;
+        _detectors = detectors ?? DetectorRegistry.Empty;
         _maxParallelTargets = maxParallelTargets ?? Math.Clamp(Environment.ProcessorCount, 1, 8);
     }
 
@@ -144,13 +155,38 @@ public sealed class PlanBuilder
         TimeSpan timeout,
         CancellationToken ct)
     {
-        var paths = target.Method.AffectedPaths;
+        // Tespit taramadan önce yapılır: araç yoksa veya durumu okunamıyorsa klasörü
+        // ölçmenin anlamı yok ve sonuç yanıltıcı olurdu ("0 GB" ≠ "ölçemedim").
+        var detection = await _detectors.InspectAsync(target, ct).ConfigureAwait(false);
+
+        if (detection is { Status: DetectionStatus.NotInstalled })
+        {
+            return Empty(target, ScanStatus.NotFound, detection);
+        }
+
+        if (detection is not null && !detection.IsActionable)
+        {
+            // Tespit başarısız: hedef listelenir (kullanıcı sebebi görsün) ama
+            // ölçüm güvenilmez sayılır ve varsayılan seçime girmez. Durum kilitlilikten
+            // ayrı: "Docker kapalı" ile "dosya kilitli" farklı eylem gerektirir.
+            return Empty(target, ScanStatus.DetectionFailed, detection);
+        }
+
+        IReadOnlyList<string> paths = detection is { Items.Count: > 0 }
+            // Tek tek onaylanan hedeflerde kazanç, detector'ın bulduğu öğelerin
+            // toplamıdır: kökün tamamı silinmeyecek.
+            ? [.. detection.Items.Where(item => item.Path is not null).Select(item => item.Path!)]
+            : target.Method.AffectedPaths;
 
         if (paths.Count == 0)
         {
-            // Ölçülecek yolu olmayan hedef (ör. yolu bilinmeyen araç komutu):
-            // boyut 0 değil, "bulunamadı" sayılır.
-            return Empty(target, ScanStatus.NotFound);
+            return detection is { Items.Count: > 0 }
+                // Öğeler var ama yolları yok (Docker volume'leri gibi komutla
+                // yönetilenler): boyut detector'dan gelir.
+                ? FromItems(target, detection)
+                // Ölçülecek yolu olmayan hedef (ör. yolu bilinmeyen araç komutu):
+                // boyut 0 değil, "bulunamadı" sayılır.
+                : Empty(target, ScanStatus.NotFound, detection);
         }
 
         long logical = 0;
@@ -189,7 +225,32 @@ public sealed class PlanBuilder
             lastWrite,
             CombineStatus(statuses),
             denied,
-            skippedLinks);
+            skippedLinks,
+            detection);
+    }
+
+    /// <summary>
+    /// Boyutu detector'dan gelen hedef: Docker volume'ü gibi diskte doğrudan yolu
+    /// olmayan öğeler. Boyutu bilinmeyen öğe varsa ölçüm güvenilmez sayılır.
+    /// </summary>
+    private static ScannedTarget FromItems(CleanupTarget target, DetectionResult detection)
+    {
+        var known = detection.Items.Where(item => item.AllocatedBytes is { } size && size >= 0).ToArray();
+        var allocated = known.Sum(item => item.AllocatedBytes!.Value);
+        var complete = known.Length == detection.Items.Count;
+
+        return new ScannedTarget(
+            target,
+            allocated,
+            allocated,
+            detection.Items.Count,
+            detection.Items.Max(item => item.LastUsedUtc),
+            // Bir öğenin boyutu bilinmiyorsa toplam da bilinmiyor: "0 B" yazmak
+            // kullanıcıya yanlış kazanç vaat eder.
+            complete ? ScanStatus.Ok : ScanStatus.PartiallyDenied,
+            0,
+            0,
+            detection);
     }
 
     private async Task<DirectoryScanSummary> ScanPathAsync(
@@ -236,8 +297,11 @@ public sealed class PlanBuilder
             0);
     }
 
-    private static ScannedTarget Empty(CleanupTarget target, ScanStatus status)
-        => new(target, 0, 0, 0, null, status, 0, 0);
+    private static ScannedTarget Empty(
+        CleanupTarget target,
+        ScanStatus status,
+        DetectionResult? detection = null)
+        => new(target, 0, 0, 0, null, status, 0, 0, detection);
 
     /// <summary>
     /// Birden fazla yolun durumunu tek duruma indirir. En kötü durum kazanır:
@@ -254,6 +318,11 @@ public sealed class PlanBuilder
         if (statuses.Contains(ScanStatus.Cancelled))
         {
             return ScanStatus.Cancelled;
+        }
+
+        if (statuses.Contains(ScanStatus.DetectionFailed))
+        {
+            return ScanStatus.DetectionFailed;
         }
 
         if (statuses.Contains(ScanStatus.TimedOut))

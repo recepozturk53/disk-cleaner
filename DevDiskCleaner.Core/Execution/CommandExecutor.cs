@@ -15,7 +15,7 @@ namespace DevDiskCleaner.Core.Execution;
 /// kullanılır, böylece kural dosyasından gelen argüman kabuk üzerinden yorumlanmaz.
 /// </para>
 /// </remarks>
-public sealed class CommandExecutor
+public sealed class CommandExecutor : ICommandRunner
 {
     /// <summary>Bir temizleme komutuna ayrılan varsayılan süre.</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(5);
@@ -97,7 +97,11 @@ public sealed class CommandExecutor
             " · ",
             new[] { output, error }.Where(part => part.Length > 0).Select(Shorten));
 
-        return new CommandResult(exitCode == 0, exitCode, message.Length == 0 ? null : message);
+        return new CommandResult(
+            exitCode == 0,
+            exitCode,
+            message.Length == 0 ? null : message,
+            output);
     }
 
     private static void Kill(Process process)
@@ -175,5 +179,18 @@ public sealed class CommandExecutor
 /// <summary>Araç komutunun sonucu.</summary>
 /// <param name="Succeeded">Çıkış kodu 0 mı?</param>
 /// <param name="ExitCode">Çıkış kodu; süreç başlatılamadıysa -1.</param>
-/// <param name="Message">Çıktı/hata özeti; yoksa <c>null</c>.</param>
-public sealed record CommandResult(bool Succeeded, int ExitCode, string? Message);
+/// <param name="Message">
+/// Kullanıcıya gösterilecek çıktı/hata özeti; yoksa <c>null</c>. Tek satıra indirilmiş
+/// ve kısaltılmıştır — <b>ayrıştırmak için kullanılmaz</b>, bunun için
+/// <paramref name="StandardOutput"/> vardır.
+/// </param>
+/// <param name="StandardOutput">
+/// Standart çıktının tamamı, satırları korunarak. Detector'lar (plan §5) araç
+/// durumunu bu alandan okur: <see cref="Message"/> kısaltıldığı ve hata akışıyla
+/// birleştirildiği için ayrıştırmaya uygun değil.
+/// </param>
+public sealed record CommandResult(
+    bool Succeeded,
+    int ExitCode,
+    string? Message,
+    string StandardOutput = "");

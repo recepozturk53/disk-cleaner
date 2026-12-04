@@ -60,9 +60,11 @@ public sealed class PreflightChecks
             }
         }
 
-        // ToolCommand'ın ölçülecek yolu olmasa da komutu çalıştırılabilir; "yol yok"
-        // bu durumda "yapılacak iş yok" demez.
-        var isCommand = target.Method is CleanupMethod.ToolCommand;
+        // Komutla çalışan hedeflerin ölçülecek yolu olmasa da komutu
+        // çalıştırılabilir; "yol yok" bu durumda "yapılacak iş yok" demez.
+        // ItemCommand da buraya girer: onaylanan öğeler diskte değil aracın
+        // kendi deposunda (Docker volume'ü) durur.
+        var isCommand = target.Method is CleanupMethod.ToolCommand or CleanupMethod.ItemCommand;
 
         var lockingProcesses = existing.Count == 0
             ? []
@@ -141,7 +143,8 @@ public sealed class PreflightChecks
 /// <param name="ExistingPaths">Yürütme anında gerçekten var olan yollar.</param>
 /// <param name="LockingProcesses">Hedefi kilitleyen süreçler; yoksa boş.</param>
 /// <param name="IsToolCommand">
-/// Hedef araç komutu mu? Komut, ölçülecek yolu olmasa da çalıştırılabilir.
+/// Hedef aracın kendi komutuyla mı temizleniyor (<c>ToolCommand</c> veya
+/// <c>ItemCommand</c>)? Komut, ölçülecek yolu olmasa da çalıştırılabilir.
 /// </param>
 public sealed record PreflightResult(
     IReadOnlyList<string> GuardRejections,

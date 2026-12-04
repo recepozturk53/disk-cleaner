@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "comment": "React Native sürümü → o sürümün ReactAndroid'inin beklediği NDK sürümü. Plan §5: 'en yeni kurulu NDK'yı tut' heuristiği yanlış sürümü korur ve build'i kırar; eşleme projenin gerçek gereksinimini verir. En yakın küçük-eşit minor sürüm kullanılır.",
+  "entries": [
+    { "reactNative": "0.71", "ndk": "23.1.7779620" },
+    { "reactNative": "0.72", "ndk": "23.1.7779620" },
+    { "reactNative": "0.73", "ndk": "23.1.7779620" },
+    { "reactNative": "0.74", "ndk": "26.1.10909125" },
+    { "reactNative": "0.75", "ndk": "26.1.10909125" },
+    { "reactNative": "0.76", "ndk": "27.1.12297006" },
+    { "reactNative": "0.77", "ndk": "27.1.12297006" },
+    { "reactNative": "0.78", "ndk": "27.1.12297006" },
+    { "reactNative": "0.79", "ndk": "27.1.12297006" },
+    { "reactNative": "0.80", "ndk": "27.1.12297006" },
+    { "reactNative": "0.81", "ndk": "27.1.12297006" },
+    { "reactNative": "0.82", "ndk": "27.1.12297006" },
+    { "reactNative": "0.83", "ndk": "27.1.12297006" }
+  ]
+}

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using DevDiskCleaner.App.Services;
+using DevDiskCleaner.Core.Detectors;
 using DevDiskCleaner.Core.Planning;
 using DevDiskCleaner.Core.Rules;
 using DevDiskCleaner.Core.Scanning;
@@ -28,6 +29,11 @@ public sealed class TargetViewModel : ObservableObject
 
         _scanned = scanned;
         _selectionChanged = selectionChanged;
+
+        Items =
+        [
+            .. scanned.Items.Select(item => new DetectedItemViewModel(item, selectionChanged))
+        ];
 
         // ★ Hassas hedefler asla varsayılan işaretli gelmez (kabul kriteri 7);
         // bu karar modelde hesaplanır, UI yalnızca gösterir.
@@ -62,7 +68,12 @@ public sealed class TargetViewModel : ObservableObject
     /// Hedef seçilebilir mi? Bulunmayan hedefte silinecek bir şey yok; ölçülemeyen
     /// hedefte kazanç bilinmiyor, ama kullanıcı yine de deneyebilsin diye izin verilir.
     /// </summary>
-    public bool CanSelect => _scanned.Status != ScanStatus.NotFound;
+    /// <remarks>
+    /// ★ Tespiti başarısız hedef işaretlenemez (plan §5): hangi sürümün kullanıldığını
+    /// veya Docker'ın ne tuttuğunu bilmeden silmek veri ya da build kaybı demek.
+    /// Hedef listede kalır ve <see cref="DetectionNote"/> sebebi söyler.
+    /// </remarks>
+    public bool CanSelect => _scanned.Status != ScanStatus.NotFound && _scanned.IsActionable;
 
     /// <summary>
     /// Yürütme sonrası bu hedefe ne olduğu; yürütme öncesi boş. UI "silindi" ile
@@ -153,6 +164,12 @@ public sealed class TargetViewModel : ObservableObject
                 notes.Add("hedef kilitli — ölçülemedi");
             }
 
+            if (_scanned.Status is ScanStatus.DetectionFailed)
+            {
+                // Sebep DetectionNote'ta yazar (ör. "Docker daemon çalışmıyor").
+                notes.Add("tespit doğrulanamadı — bu hedef silinmez");
+            }
+
             if (_scanned.HasSparseDiscrepancy)
             {
                 notes.Add(
@@ -187,4 +204,39 @@ public sealed class TargetViewModel : ObservableObject
     /// amaçlı gösterilir; seçim Faz 3'te etkinleşir.
     /// </summary>
     public bool IsSelectedByDefault => _scanned.IsSelectedByDefault;
+
+    /// <summary>
+    /// Tek tek onaylanacak alt öğeler (plan §5); yoksa boş. Hiçbiri varsayılan
+    /// işaretli değildir.
+    /// </summary>
+    public IReadOnlyList<DetectedItemViewModel> Items { get; }
+
+    /// <summary>Öğe listesi gösterilecek mi?</summary>
+    public bool HasItems => Items.Count > 0;
+
+    /// <summary>
+    /// Bu hedefte her öğe ayrı onaylanır mı? UI o zaman toplu onay sunmaz.
+    /// </summary>
+    public bool NeedsItemizedConsent => _scanned.NeedsItemizedConsent;
+
+    /// <summary>Kullanıcının onayladığı öğe kimlikleri.</summary>
+    public IReadOnlySet<string> ApprovedItemIds => Items
+        .Where(item => item.IsApproved)
+        .Select(item => item.Id)
+        .ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Detector'ın açıklaması: neden ölçülemedi, hangi sürüm neden korunuyor,
+    /// Docker kapalı mı (kabul kriteri 5). Yoksa boş.
+    /// </summary>
+    public string DetectionNote => _scanned.DetectionNote ?? string.Empty;
+
+    /// <summary>Detector açıklaması gösterilecek mi?</summary>
+    public bool HasDetectionNote => DetectionNote.Length > 0;
+
+    /// <summary>
+    /// Hedef bu makinede gerçekten silinebilir mi? Tespit başarısızsa hayır —
+    /// UI hedefi gösterir ama işaretlenmesine izin vermez.
+    /// </summary>
+    public bool IsActionable => _scanned.IsActionable;
 }

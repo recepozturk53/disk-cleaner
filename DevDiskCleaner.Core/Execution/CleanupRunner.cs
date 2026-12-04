@@ -26,7 +26,7 @@ namespace DevDiskCleaner.Core.Execution;
 public sealed class CleanupRunner : ICleanupExecutor
 {
     private readonly FileSystemExecutor _fileSystem;
-    private readonly CommandExecutor _commands;
+    private readonly ICommandRunner _commands;
     private readonly PreflightChecks _preflight;
     private readonly ExecutionJournal _journal;
     private readonly IFreeSpaceReader _freeSpace;
@@ -38,7 +38,7 @@ public sealed class CleanupRunner : ICleanupExecutor
     /// <param name="freeSpace">Gerçek boş alan okuyucu.</param>
     public CleanupRunner(
         FileSystemExecutor fileSystem,
-        CommandExecutor commands,
+        ICommandRunner commands,
         PreflightChecks preflight,
         ExecutionJournal journal,
         IFreeSpaceReader freeSpace)
@@ -101,8 +101,7 @@ public sealed class CleanupRunner : ICleanupExecutor
                 continue;
             }
 
-            var result = await RunTargetAsync(scanned.Target, selection.LockPolicy, ct)
-                .ConfigureAwait(false);
+            var result = await RunTargetAsync(scanned, selection, ct).ConfigureAwait(false);
 
             results.Add(result);
             freedSoFar += result.FreedBytes;
@@ -126,12 +125,24 @@ public sealed class CleanupRunner : ICleanupExecutor
     }
 
     private async Task<TargetExecutionResult> RunTargetAsync(
-        CleanupTarget target,
-        LockPolicy lockPolicy,
+        ScannedTarget scanned,
+        CleanupSelection selection,
         CancellationToken ct)
     {
+        var target = scanned.Target;
+        var lockPolicy = selection.LockPolicy;
+
         try
         {
+            // ★ Detector sonucu silinebilir demiyorsa hedef atlanır (plan §5).
+            // "Ölçemedim" asla "silebilirim" sayılmaz; sebebi kullanıcıya yazılır.
+            if (scanned.Detection is { IsActionable: false } detection)
+            {
+                return TargetExecutionResult.Skip(
+                    target,
+                    detection.Note ?? "tespit doğrulanamadı — hiçbir şey silinmedi");
+            }
+
             var preflight = _preflight.Inspect(target, ct);
 
             if (preflight.IsFullyBlocked)
@@ -166,7 +177,17 @@ public sealed class CleanupRunner : ICleanupExecutor
                     "yönetici yetkisi gerekir — yükseltilmiş yürütme Faz 5'te gelecek");
             }
 
-            return await RunMethodAsync(target, target.Method, preflight, ct).ConfigureAwait(false);
+            // ★ Tek tek onay isteyen hedefte yalnızca onaylanan öğeler silinir
+            // (plan §5 Docker volume kuralı). Detector öğe bulamamış olsa bile kökün
+            // tamamına uygulanan yönteme düşülmez: "onaylanacak öğe yok" sonucu
+            // "o zaman hepsini sil" değildir.
+            if (target.ItemizedConsent)
+            {
+                return await RunApprovedItemsAsync(scanned, selection, preflight, ct)
+                    .ConfigureAwait(false);
+            }
+
+            return await RunMethodAsync(scanned, target.Method, preflight, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -199,11 +220,13 @@ public sealed class CleanupRunner : ICleanupExecutor
     }
 
     private async Task<TargetExecutionResult> RunMethodAsync(
-        CleanupTarget target,
+        ScannedTarget scanned,
         CleanupMethod method,
         PreflightResult preflight,
         CancellationToken ct)
     {
+        var target = scanned.Target;
+
         switch (method)
         {
             case CleanupMethod.ClearDirectoryContents contents:
@@ -215,15 +238,20 @@ public sealed class CleanupRunner : ICleanupExecutor
             case CleanupMethod.DeleteFiles files:
                 return FromTally(target, _fileSystem.DeleteFiles(files.Paths, ct), preflight);
 
-            case CleanupMethod.KeepVersions:
-                // Korunacak sürüm kümesi detector'lardan gelir (Faz 4). Küme yoksa
-                // silmek yanlış sürümü silme riski taşır: hedef atlanır.
+            case CleanupMethod.ItemCommand or CleanupMethod.ItemPaths:
+                // ★ Buraya yalnızca kural `itemizedConsent` demeyi atladıysa düşülür.
+                // Bu iki yöntem kökü silmez: tek yolu onaylanan öğelerdir, onay yoksa
+                // yapılacak iş de yoktur.
                 return TargetExecutionResult.Skip(
                     target,
-                    "korunacak sürümleri çözecek detector henüz yok (Faz 4) — hiçbir sürüm silinmedi");
+                    scanned.DetectionNote
+                    ?? "onaylanacak öğe bulunamadı — toplu silme bu hedefte kullanılmaz");
+
+            case CleanupMethod.KeepVersions versions:
+                return RunKeepVersions(scanned, versions, preflight, ct);
 
             case CleanupMethod.ToolCommand command:
-                return await RunToolCommandAsync(target, command, preflight, ct).ConfigureAwait(false);
+                return await RunToolCommandAsync(scanned, command, preflight, ct).ConfigureAwait(false);
 
             default:
                 return new TargetExecutionResult(
@@ -236,12 +264,144 @@ public sealed class CleanupRunner : ICleanupExecutor
         }
     }
 
+    /// <summary>
+    /// Yalnızca kullanıcının tek tek onayladığı alt öğeleri siler (plan §5).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// ★ Oturumun dersi: 43 Docker volume'ünden 36'sı "kullanılmıyor" görünüyordu ama
+    /// içlerinde gerçek veritabanı verisi vardı. Bu yüzden toplu komut
+    /// (<c>docker volume prune</c>) hiç kullanılmaz; onaylanan her öğe ayrı silinir ve
+    /// onaylanmayan hiç dokunulmaz.
+    /// </para>
+    /// <para>
+    /// Diskte yolu olan öğeler (system-image, AVD snapshot) guard'dan geçerek silinir.
+    /// Yolu olmayan öğeler aracın kendi komutuna aittir; o komut bu sürümde tanımlı
+    /// değilse öğe atlanır — tahminle komut üretilmez.
+    /// </para>
+    /// </remarks>
+    private async Task<TargetExecutionResult> RunApprovedItemsAsync(
+        ScannedTarget scanned,
+        CleanupSelection selection,
+        PreflightResult preflight,
+        CancellationToken ct)
+    {
+        var target = scanned.Target;
+        var approved = selection.ApprovedItemsFor(scanned);
+
+        if (approved.Count == 0)
+        {
+            return TargetExecutionResult.Skip(target, "hiçbir öğe onaylanmadı");
+        }
+
+        var tally = new DeletionTally();
+        var deleted = 0;
+        var skipped = new List<string>();
+
+        foreach (var item in scanned.Items.Where(item => approved.Contains(item.Id)))
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (target.Method is CleanupMethod.ItemCommand itemCommand)
+            {
+                // Araç komutu elle silmeye tercih edilir (plan §8) ve her öğe için
+                // ayrı çalışır: toplu prune hiç kullanılmaz.
+                var command = await _commands
+                    .RunAsync(itemCommand.Exe, itemCommand.BuildArguments(item.Id), timeout: null, ct)
+                    .ConfigureAwait(false);
+
+                if (command.Succeeded)
+                {
+                    // Kazanç detector'ın ölçtüğü boyuttan gelir; komut bayt söylemez.
+                    // Ölçülemediyse 0 eklenir, ama sayı yine de raporlanır.
+                    tally.RecordDeleted(item.AllocatedBytes ?? 0);
+                    deleted++;
+                }
+                else
+                {
+                    tally.RecordFailed($"{item.DisplayName}: {command.Message ?? "komut başarısız"}");
+                }
+
+                continue;
+            }
+
+            if (item.Path is not { Length: > 0 } path)
+            {
+                // Yolu da komutu da olmayan öğe: tahminle silinmez.
+                skipped.Add(item.DisplayName);
+                continue;
+            }
+
+            tally.Absorb(_fileSystem.DeleteDirectory(path, ct));
+            deleted++;
+        }
+
+        var result = FromTally(target, tally, preflight);
+        var details = new List<string>();
+
+        if (result.Detail is { } existing)
+        {
+            details.Add(existing);
+        }
+
+        details.Add($"onaylanan {approved.Count} öğeden {deleted} tanesi silindi");
+
+        if (skipped.Count > 0)
+        {
+            details.Add(
+                $"{skipped.Count} öğe atlandı ({string.Join(", ", skipped)}): ne diskte "
+                + "yolu ne de öğe başına silme komutu var, tahminle silinmez");
+        }
+
+        return result with { Detail = string.Join(" · ", details) };
+    }
+
+    /// <summary>
+    /// Kullanılmayan sürümleri siler, kullanımda olanları korur (plan §5).
+    /// </summary>
+    /// <remarks>
+    /// ★ Korunacak küme detector'dan gelir, sürüm numarasından türetilmez: oturumda
+    /// RN 0.83 NDK 27.1 gerektiriyordu, en yeni kurulu sürüm 28.2'ydi. Küme boşsa
+    /// hiçbir sürüm silinmez — boş küme "hepsini sil" demek değildir
+    /// (<see cref="FileSystemExecutor.DeleteVersionsExcept"/> da bunu ayrıca reddeder).
+    /// </remarks>
+    private TargetExecutionResult RunKeepVersions(
+        ScannedTarget scanned,
+        CleanupMethod.KeepVersions method,
+        PreflightResult preflight,
+        CancellationToken ct)
+    {
+        var keep = scanned.Detection?.KeepVersions;
+
+        if (keep is null || keep.Count == 0)
+        {
+            return TargetExecutionResult.Skip(
+                scanned.Target,
+                scanned.Detection?.Note
+                ?? "hangi sürümün kullanıldığı tespit edilemedi — hiçbir sürüm silinmedi");
+        }
+
+        var tally = _fileSystem.DeleteVersionsExcept(method.RootPath, keep, ct);
+        var result = FromTally(scanned.Target, tally, preflight);
+
+        // Hangi sürümün korunduğu rapora ve günlüğe girer: kullanıcı silinmeyeni de
+        // görmeli.
+        var kept = "korunan sürümler: " + string.Join(", ", keep.OrderBy(name => name, StringComparer.OrdinalIgnoreCase));
+
+        return result with
+        {
+            Detail = result.Detail is null ? kept : $"{result.Detail} · {kept}"
+        };
+    }
+
     private async Task<TargetExecutionResult> RunToolCommandAsync(
-        CleanupTarget target,
+        ScannedTarget scanned,
         CleanupMethod.ToolCommand command,
         PreflightResult preflight,
         CancellationToken ct)
     {
+        var target = scanned.Target;
+
         // Ölçüm komuttan ÖNCE yapılır: komut ne kadar sildiğini bayt olarak söylemez.
         var before = MeasureAllocated(command.MeasuredPath);
 
@@ -278,7 +438,7 @@ public sealed class CleanupRunner : ICleanupExecutor
 
         // Plan §8: komut başarısız olursa fallback olarak klasör içeriği silinir.
         // Kullanıcıya bildirilir, çünkü aracın iç indeksi güncellenmemiş olabilir.
-        var fallback = await RunMethodAsync(target, command.Fallback, preflight, ct).ConfigureAwait(false);
+        var fallback = await RunMethodAsync(scanned, command.Fallback, preflight, ct).ConfigureAwait(false);
 
         return fallback with
         {

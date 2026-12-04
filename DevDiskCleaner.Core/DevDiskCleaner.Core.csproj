@@ -10,6 +10,9 @@
   <ItemGroup>
     <!-- Gömülü varsayılan kurallar (plan §6): uygulama yanında dosya taşımadan çalışır. -->
     <EmbeddedResource Include="Rules\built-in-rules.json" />
+    <!-- React Native → NDK eşlemesi (plan §5): "en yeni sürümü tut" heuristiği
+         yanlış sürümü korur, bu tablo projenin gerçek gereksinimini verir. -->
+    <EmbeddedResource Include="Detectors\react-native-ndk-map.json" />
   </ItemGroup>
 
 </Project>
