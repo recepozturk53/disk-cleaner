@@ -9,12 +9,12 @@ Fazları `/adim fazN` ile ilerletiyoruz; her faz `dotnet build -warnaserror` +
 | 0 | Ortam + iskelet | ✅ |
 | 1 | İskelet (temel güvenlik) | ✅ |
 | 2 | Kurallar ve tarama | ✅ |
-| 3 | Yürütme | ⬜ |
+| 3 | Yürütme | ✅ |
 | 4 | Detector'lar | ⬜ |
 | 5 | Yükseltme ve cila | ⬜ |
 | 6 | Dağıtım | ⬜ |
 
-Son doğrulama: build ✅ (0 uyarı, `-warnaserror`) · test ✅ 137/137.
+Son doğrulama: build ✅ (0 uyarı, `-warnaserror`) · test ✅ 201/201.
 
 ---
 
@@ -214,3 +214,118 @@ yalnızca pozitifken gösteriyor.
   varsayılan işaretli geleceği modelde hesaplanıyor (`IsSelectedByDefault`) ama UI'da
   seçim kontrolü yok, çünkü seçimin tek amacı silme.
 - `RiskLevel.Moderate` hiçbir gömülü kuralda kullanılmıyor; enum ve UI rengi hazır.
+
+## Faz 3 — Yürütme ✅
+
+Çıktı: Safe hedefleri **gerçekten silebilen** uygulama. Silme tek yoldan geçer:
+işaretle → onay ekranı → `CleanupSelection` → `CleanupRunner`.
+
+### Silme çekirdeği (plan §8)
+
+- `Core/Execution/FileSystemExecutor.cs` — ★ silen tek bileşen. `ClearDirectoryContents`
+  (önbellekler: içi boşalt, klasörü bırak), `DeleteDirectory`, `DeleteFiles`,
+  `DeleteVersionsExcept`. **Guard yalnızca köke değil, silinen her dosya ve alt
+  klasöre uygulanır**: kapsamdan çıkan yol tek dosya düzeyinde yakalanır. Junction
+  izlenmez ve silinmez, "izlenmedi" diye raporlanır. Boyut silmeden **hemen önce**
+  fiziksel olarak ölçülür. Salt okunur bayrağı kaldırılır.
+- `Core/Execution/CleanupRunner.cs` — plan §8'in beş adımı: preflight → risk sırası
+  (Safe→Moderate→Sensitive) → hedef başına try/catch → gerçek boş alan ölçümü →
+  günlük. Hedefler **sıralı** yürütülür (taramanın tersine): silme geri alınamaz,
+  paralelde iptal anında ne yarım kaldığı belirsizleşir.
+- `Core/Safety/PreflightChecks.cs` — yürütmeden hemen önce guard kararı **yeniden**
+  sorulur (yol tarama sonrası junction'a dönüşmüş olabilir), hedef hâlâ var mı,
+  kilitleyen süreç var mı.
+- `Core/Execution/CommandExecutor.cs` — araç komutu her zaman elle silmeye tercih
+  edilir. `ArgumentList` ile çalışır, komut satırı birleştirilmez (kural dosyasından
+  gelen argüman kabukta yorumlanmaz). Başarısızsa fallback, ve kullanıcıya bildirilir.
+- `Core/Execution/ExecutionJournal.cs` — append-only JSONL, `%LOCALAPPDATA%`.
+  Guard reddi ve hata da yazılır. **Yazılamazsa yürütme durmaz** (disk dolu olabilir,
+  ki uygulamanın kullanılma sebebi bu); hata `LastError`'a düşer, UI gösterir.
+- `Core/Execution/RestartManagerLockDetector.cs` — RmStartSession/RmRegisterResources/
+  RmGetList. ★ `RmShutdown` **bilinçli olarak kullanılmıyor**: uygulama süreç öldürmez.
+- `Core/Execution/ProcessDetails.cs` — kilitleyen sürecin tam komut satırı (CIM) ve
+  parent'ı (`NtQueryInformationProcess`). Okunamazsa "bilinmiyor" yazılır, boş
+  bırakılıp "zararsız süreç" izlenimi verilmez.
+- `Core/Execution/` diğer: `ICleanupExecutor`, `CleanupOutcome`, `TargetExecutionResult`,
+  `ExecutionReport`, `ExecutionProgress`, `DeletionTally`, `LockPolicy`, `LockingProcess`,
+  `ILockDetector`, `IFreeSpaceReader` + `DriveFreeSpaceReader`.
+
+### Onay kapısı (plan §7 adım 4)
+
+- `Core/Planning/CleanupSelection.cs` — yürütmeye **yalnızca bu nesne** girer.
+  Hassas hedef seçiliyse `"SİL"` yazılmadan `IsApproved` false kalır ve
+  `CleanupRunner` `InvalidOperationException` fırlatır. Hedefler risk sırasına dizilir.
+  `NotFound` hedefler seçime girmez.
+
+### WPF (plan §7 adım 4-5)
+
+- `ShellStep` → `Confirm`, `Executing`, `Report` eklendi; `MainViewModel` onay ve
+  yürütme akışını yönetir. Guard kapsamı plandaki hedeflerden türetilir
+  (`PlanBuilder.CreateScope`), bu yüzden yürütücü plan hazır olmadan kurulmaz.
+- `TargetViewModel` seçilebilir; `IsSelected` varsayılanı `ScannedTarget.IsSelectedByDefault`
+  (Sensitive asla işaretli gelmez). `CategoryViewModel.IsAllSelected` üç durumlu ve
+  **"tümünü seç" hassas hedefleri atlar** (kabul kriteri 7).
+- `MainWindow.xaml` — seçim kutuları, onay ekranı (hedef + `Consequence` + "geri
+  alınamaz" uyarısı + yalnızca gerektiğinde `SİL` kutusu), yürütme ekranı (iptal),
+  rapor ekranı (hedef bazında sonuç, ölçülen disk değişimi, günlük yolu).
+- `ProceedThroughLocks` kutusu varsayılan kapalı; metni "süreç kapatılmaz" diyor.
+
+### CLI
+
+- `--execute` eklendi; varsayılan hâlâ dry-run. Hassas hedef için `--yes-sensitive`,
+  kilitli hedefte denemek için `--proceed-locked` gerekir.
+- `--execute` + `--paths` **reddedilir**: serbest yol silinemez (plan §3).
+
+### Testler — 201 test (Faz 2'de 137)
+
+- `Tests/Execution/FileSystemExecutorTests.cs` (14) — kapsam dışı yol reddi, korunan
+  kişisel klasör reddi, içi boşalt/klasör kalsın, kilitli dosyada kısmi başarı,
+  salt okunur dosya, **junction'ın ucundaki dosya hayatta kalır**, kapsam dışı tek
+  dosyanın atlanıp diğerlerinin silinmesi, boş `keep` kümesinde hiçbir sürümün
+  silinmemesi, iptal, 300+ karakter yol.
+- `Tests/Execution/CleanupRunnerTests.cs` (19) — onaysız seçim yürütülmez, NotFound ≠
+  0 bayt, guard reddi raporlanır ve dosya hayatta kalır, kilitli hedef atlanır ve
+  **komut satırı raporlanır**, `ProceedAnyway`, bir hedef patlasa diğeri devam eder,
+  risk sırası, iptalde kalan hedefler "iptal", her hedef günlüğe yazılır, ölçülen
+  disk değişimi kazançtan ayrı, ölçülemezse `null`, araç komutu fallback'i +
+  bildirimi, fallback yoksa dosya kalır, başarılı komutun kazancı ölçümle gelir,
+  `KeepVersions` detector olmadan silmez, yönetici hedefi, kısmi başarı, ilerleme.
+- `Tests/Execution/CleanupSelectionTests.cs` (10), `ExecutionJournalTests.cs` (6),
+  `CommandExecutorTests.cs` (8), `PreflightChecksTests.cs` (6).
+- `Tests/Execution/FakeLockDetector.cs` — gerçek Restart Manager test içinde
+  deterministik kılınamadığı için sahte tespitçi; `FakeFreeSpaceReader`.
+- ★ Hiçbir test gerçek sistem yolunu silmez veya kapsama almaz; guard'ın allow-list'i
+  her zaman `TempDirectoryFixture` ağacı.
+
+### Bu fazda yakalanan iki şey
+
+1. `CommandExecutor.SplitArguments` `internal` yazılmıştı, test projesi göremedi.
+   `InternalsVisibleTo` eklemek yerine public yapıldı: argüman ayırma davranışı
+   (tırnaklı yolun tek argüman kalması) kural dosyası yazanı doğrudan ilgilendiren
+   bir sözleşme, gizli detay değil.
+2. `CleanupSelection` ilk hâlinde kendi `LockPolicyChoice` enum'unu taşıyordu;
+   `Execution.LockPolicy` ile ikizdi. Planning tarafı kaldırıldı — iki enum'un
+   zamanla ayrışması, "atla" demenin yürütmede "devam et" anlamına gelmesi riskiydi.
+
+### Bilinçli ertelenenler
+
+- **Gerçek makinede `--execute` denemesi yapılmadı.** Kullanıcı istemedi: CLI verilen
+  kural dosyasını gömülü kurallarla birleştirdiği için izole deneme yapmak kural
+  birleştirmeyi atlayan plan dışı bir anahtar gerektiriyordu. Silme yolu 64 yeni
+  testle kapsanmış durumda; WPF kabuğu başlatılıp ayakta kaldığı doğrulandı.
+- **`KeepVersions` hiçbir şey silmiyor** (hedef `Skipped` döner): korunacak sürümü
+  çözecek detector Faz 4'te. Boş küme "hepsini sil" sayılmaz — yanlış NDK sürümünü
+  silmek build'i kırar (plan §5).
+- **Yönetici hedefleri atlanıyor** (`Skipped`, sebebi raporlanır): yükseltilmiş
+  yardımcı süreç + named pipe Faz 5 (plan §9). Yönetici olarak koşan bir makinede
+  hedef gerçekten silinir; test bu iki sonucun ikisini de kabul ediyor.
+- **`MainViewModel` için birim testi yok** (Faz 2 gerekçesi geçerli: test projesi
+  `net8.0` ve yalnızca Core'a referans veriyor). Onay kapısı ve risk sırası
+  `CleanupSelection` ve `CleanupRunner` testlerinde kapsanıyor; UI o mantığı
+  tekrarlamıyor, çağırıyor.
+- **Süreç kapatma seçeneği UI'da yok.** Plan §8 üç seçenek sayıyor (Atla / Süreci
+  kapat / Zorla devam); "Süreci kapat" yazılmadı çünkü uygulamanın süreç öldürmesi
+  demek. Kullanıcı kilitleyen sürecin adını, pid'ini ve tam komut satırını görüyor
+  ve kendisi kapatıp yeniden tarıyor. Plandan sapma değil, §8'in "uygulama kendi
+  inisiyatifiyle süreç öldürmez" kuralının uygulanması — ama planda yazan seçenek
+  listesi bu hâliyle iki maddeli.

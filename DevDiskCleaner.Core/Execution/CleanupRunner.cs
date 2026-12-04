@@ -1,0 +1,382 @@
+using System.Diagnostics;
+using DevDiskCleaner.Core.Planning;
+using DevDiskCleaner.Core.Rules;
+using DevDiskCleaner.Core.Safety;
+
+namespace DevDiskCleaner.Core.Execution;
+
+/// <summary>
+/// Yürütmeyi sıraya koyan bileşen (plan §8 "Yürütme sırası").
+/// </summary>
+/// <remarks>
+/// Plan §8'in beş adımı burada uygulanır:
+/// <list type="number">
+/// <item><b>Preflight:</b> hedef hâlâ var mı, guard hâlâ kabul ediyor mu, kilit var mı.</item>
+/// <item><b>Risk sırası:</b> Safe → Moderate → Sensitive. İlk hedefler hızlı kazanç
+/// verir; kullanıcı iptal ederse en güvenli iş yapılmış olur.</item>
+/// <item><b>Hedef başına try/catch:</b> biri patlarsa diğerleri devam eder.</item>
+/// <item><b>Gerçek boş alan:</b> yürütme öncesi/sonrası ölçülür ve ayrı raporlanır.</item>
+/// <item><b>Günlük:</b> her hedef sonrası JSONL'e eklenir.</item>
+/// </list>
+/// <para>
+/// ★ Hedefler <b>sıralı</b> yürütülür, taramanın tersine paralel değil. Silme geri
+/// alınamaz; paralel silmede iptal anında hangi işin yarım kaldığı belirsizleşir.
+/// </para>
+/// </remarks>
+public sealed class CleanupRunner : ICleanupExecutor
+{
+    private readonly FileSystemExecutor _fileSystem;
+    private readonly CommandExecutor _commands;
+    private readonly PreflightChecks _preflight;
+    private readonly ExecutionJournal _journal;
+    private readonly IFreeSpaceReader _freeSpace;
+
+    /// <param name="fileSystem">Dosya silen bileşen (guard'ı içinde taşır).</param>
+    /// <param name="commands">Araç komutlarını çalıştıran bileşen.</param>
+    /// <param name="preflight">Yürütme öncesi kontroller.</param>
+    /// <param name="journal">Append-only günlük.</param>
+    /// <param name="freeSpace">Gerçek boş alan okuyucu.</param>
+    public CleanupRunner(
+        FileSystemExecutor fileSystem,
+        CommandExecutor commands,
+        PreflightChecks preflight,
+        ExecutionJournal journal,
+        IFreeSpaceReader freeSpace)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentNullException.ThrowIfNull(commands);
+        ArgumentNullException.ThrowIfNull(preflight);
+        ArgumentNullException.ThrowIfNull(journal);
+        ArgumentNullException.ThrowIfNull(freeSpace);
+
+        _fileSystem = fileSystem;
+        _commands = commands;
+        _preflight = preflight;
+        _journal = journal;
+        _freeSpace = freeSpace;
+    }
+
+    /// <inheritdoc />
+    public async Task<ExecutionReport> ExecuteAsync(
+        CleanupSelection selection,
+        IProgress<ExecutionProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+
+        // ★ Onay kapısı: onaylanmamış seçim hiçbir koşulda yürütülmez.
+        if (!selection.IsApproved)
+        {
+            throw new InvalidOperationException(
+                selection.RejectionReason ?? "Seçim onaylanmadı.");
+        }
+
+        var targets = selection.Targets;
+        var stopwatch = Stopwatch.StartNew();
+        var results = new List<TargetExecutionResult>(targets.Count);
+        var cancelled = false;
+        long freedSoFar = 0;
+
+        var probePath = targets
+            .SelectMany(target => target.Target.Method.AffectedPaths)
+            .FirstOrDefault();
+
+        var freeBefore = probePath is null ? null : _freeSpace.TryGetFreeBytes(probePath);
+
+        foreach (var scanned in targets)
+        {
+            if (ct.IsCancellationRequested)
+            {
+                cancelled = true;
+
+                // İptal sonrası hedefler "iptal" olarak raporlanır: kullanıcı neyin
+                // yapılmadığını da görmeli.
+                results.Add(new TargetExecutionResult(
+                    scanned.Target,
+                    CleanupOutcome.Cancelled,
+                    0,
+                    0,
+                    0,
+                    "yürütme iptal edildi"));
+                continue;
+            }
+
+            var result = await RunTargetAsync(scanned.Target, selection.LockPolicy, ct)
+                .ConfigureAwait(false);
+
+            results.Add(result);
+            freedSoFar += result.FreedBytes;
+
+            // Günlük yazılamazsa yürütme durmaz; hata ExecutionJournal.LastError'da.
+            await _journal.AppendAsync(result, CancellationToken.None).ConfigureAwait(false);
+
+            progress?.Report(new ExecutionProgress(
+                results.Count,
+                targets.Count,
+                scanned.Target.DisplayName,
+                freedSoFar));
+        }
+
+        stopwatch.Stop();
+
+        var freeAfter = probePath is null ? null : _freeSpace.TryGetFreeBytes(probePath);
+        var delta = freeBefore is { } before && freeAfter is { } after ? after - before : (long?)null;
+
+        return new ExecutionReport(results, cancelled || ct.IsCancellationRequested, delta, stopwatch.Elapsed);
+    }
+
+    private async Task<TargetExecutionResult> RunTargetAsync(
+        CleanupTarget target,
+        LockPolicy lockPolicy,
+        CancellationToken ct)
+    {
+        try
+        {
+            var preflight = _preflight.Inspect(target, ct);
+
+            if (preflight.IsFullyBlocked)
+            {
+                return TargetExecutionResult.Blocked(
+                    target,
+                    string.Join("; ", preflight.GuardRejections));
+            }
+
+            if (!preflight.HasWork)
+            {
+                return new TargetExecutionResult(target, CleanupOutcome.NotFound, 0, 0, 0);
+            }
+
+            if (preflight.IsLocked && lockPolicy == LockPolicy.Skip)
+            {
+                // ★ Varsayılan davranış: atla. Uygulama süreç öldürmez; kullanıcı
+                // kilitleyen sürecin adını, pid'ini ve komut satırını görür.
+                return TargetExecutionResult.Skip(
+                    target,
+                    "kilitli — atlandı · " + string.Join(
+                        " · ",
+                        preflight.LockingProcesses.Select(process => process.Describe())));
+            }
+
+            if (target.RequiresElevation && !IsElevated())
+            {
+                // Plan §9: uygulama yönetici olarak başlamaz. Yükseltilmiş yardımcı
+                // süreç Faz 5'te gelir; o zamana kadar bu hedefler atlanır.
+                return TargetExecutionResult.Skip(
+                    target,
+                    "yönetici yetkisi gerekir — yükseltilmiş yürütme Faz 5'te gelecek");
+            }
+
+            return await RunMethodAsync(target, target.Method, preflight, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new TargetExecutionResult(
+                target,
+                CleanupOutcome.Cancelled,
+                0,
+                0,
+                0,
+                "yürütme iptal edildi");
+        }
+        catch (UnsafePathException exception)
+        {
+            // ★ Guard reddi yutulmaz: hedef silinmedi ve sebebi raporlanır.
+            return TargetExecutionResult.Blocked(target, exception.Reason);
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or NotSupportedException)
+        {
+            // Plan §8 adım 3: bir hedef patlarsa diğerleri devam eder.
+            return new TargetExecutionResult(
+                target,
+                CleanupOutcome.Failed,
+                0,
+                0,
+                0,
+                exception.Message);
+        }
+    }
+
+    private async Task<TargetExecutionResult> RunMethodAsync(
+        CleanupTarget target,
+        CleanupMethod method,
+        PreflightResult preflight,
+        CancellationToken ct)
+    {
+        switch (method)
+        {
+            case CleanupMethod.ClearDirectoryContents contents:
+                return FromTally(target, _fileSystem.ClearDirectoryContents(contents.Path, ct), preflight);
+
+            case CleanupMethod.DeleteDirectory directory:
+                return FromTally(target, _fileSystem.DeleteDirectory(directory.Path, ct), preflight);
+
+            case CleanupMethod.DeleteFiles files:
+                return FromTally(target, _fileSystem.DeleteFiles(files.Paths, ct), preflight);
+
+            case CleanupMethod.KeepVersions:
+                // Korunacak sürüm kümesi detector'lardan gelir (Faz 4). Küme yoksa
+                // silmek yanlış sürümü silme riski taşır: hedef atlanır.
+                return TargetExecutionResult.Skip(
+                    target,
+                    "korunacak sürümleri çözecek detector henüz yok (Faz 4) — hiçbir sürüm silinmedi");
+
+            case CleanupMethod.ToolCommand command:
+                return await RunToolCommandAsync(target, command, preflight, ct).ConfigureAwait(false);
+
+            default:
+                return new TargetExecutionResult(
+                    target,
+                    CleanupOutcome.Failed,
+                    0,
+                    0,
+                    0,
+                    $"bilinmeyen temizleme yöntemi: {method.GetType().Name}");
+        }
+    }
+
+    private async Task<TargetExecutionResult> RunToolCommandAsync(
+        CleanupTarget target,
+        CleanupMethod.ToolCommand command,
+        PreflightResult preflight,
+        CancellationToken ct)
+    {
+        // Ölçüm komuttan ÖNCE yapılır: komut ne kadar sildiğini bayt olarak söylemez.
+        var before = MeasureAllocated(command.MeasuredPath);
+
+        var result = await _commands
+            .RunAsync(command.Exe, command.Arguments, timeout: null, ct)
+            .ConfigureAwait(false);
+
+        if (result.Succeeded)
+        {
+            var after = MeasureAllocated(command.MeasuredPath);
+            var freed = before is { } b && after is { } a && b > a ? b - a : 0;
+
+            return new TargetExecutionResult(
+                target,
+                CleanupOutcome.Succeeded,
+                freed,
+                0,
+                0,
+                result.Message);
+        }
+
+        if (command.Fallback is null)
+        {
+            // Fallback yoksa hedef atlanır: elle silmek aracın iç durumunu bozabilir
+            // ve kural bunu bilinçli olarak yasaklamış olabilir.
+            return new TargetExecutionResult(
+                target,
+                CleanupOutcome.Failed,
+                0,
+                0,
+                0,
+                $"araç komutu başarısız ({result.ExitCode}): {result.Message}");
+        }
+
+        // Plan §8: komut başarısız olursa fallback olarak klasör içeriği silinir.
+        // Kullanıcıya bildirilir, çünkü aracın iç indeksi güncellenmemiş olabilir.
+        var fallback = await RunMethodAsync(target, command.Fallback, preflight, ct).ConfigureAwait(false);
+
+        return fallback with
+        {
+            UsedFallback = true,
+            Detail = $"araç komutu başarısız ({result.ExitCode}): {result.Message}"
+                + (fallback.Detail is null ? string.Empty : $" · {fallback.Detail}")
+        };
+    }
+
+    private static TargetExecutionResult FromTally(
+        CleanupTarget target,
+        DeletionTally tally,
+        PreflightResult preflight)
+    {
+        var outcome = tally.ToOutcome();
+
+        // Guard bazı yolları reddettiyse sonuç "tamamen başarılı" sayılamaz: hedefin
+        // bir kısmına hiç dokunulmadı.
+        if (preflight.GuardRejections.Count > 0 && outcome == CleanupOutcome.Succeeded)
+        {
+            outcome = tally.DeletedFiles > 0
+                ? CleanupOutcome.PartiallySucceeded
+                : CleanupOutcome.BlockedByGuard;
+        }
+
+        var details = new List<string>();
+
+        if (preflight.GuardRejections.Count > 0)
+        {
+            details.Add("guard reddi: " + string.Join("; ", preflight.GuardRejections));
+        }
+
+        if (tally.FirstError is { } error)
+        {
+            details.Add(tally.FailedFiles > 1
+                ? $"{tally.FailedFiles} yol silinemedi, ilki: {error}"
+                : error);
+        }
+
+        return new TargetExecutionResult(
+            target,
+            outcome,
+            tally.FreedBytes,
+            tally.DeletedFiles,
+            tally.FailedFiles,
+            details.Count == 0 ? null : string.Join(" · ", details));
+    }
+
+    private static long? MeasureAllocated(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            long total = 0;
+
+            foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", new EnumerationOptions
+            {
+                IgnoreInaccessible = true,
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint
+            }))
+            {
+                total += new Scanning.Win32DiskUsageReader().Measure(file).AllocatedBytes;
+            }
+
+            return total;
+        }
+        catch (Exception exception) when (exception is IOException
+                                              or UnauthorizedAccessException
+                                              or ArgumentException)
+        {
+            // Ölçülemezse kazanç 0 raporlanmaz, bilinmiyor sayılır.
+            return null;
+        }
+    }
+
+    private static bool IsElevated()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+
+        try
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+
+            return new System.Security.Principal.WindowsPrincipal(identity)
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException
+                                              or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+}

@@ -8,19 +8,80 @@ using DevDiskCleaner.Core.Scanning;
 namespace DevDiskCleaner.App.ViewModels;
 
 /// <summary>
-/// Sonuç ağacındaki tek hedef (plan §7 adım 3). Faz 2'de <b>salt okunur</b>:
-/// seçim kutusu ve silme yok.
+/// Sonuç ağacındaki tek hedef (plan §7 adım 3). Faz 3'te seçilebilir: kullanıcı
+/// işaretler, onay ekranından geçer, sonra yürütülür.
 /// </summary>
-public sealed class TargetViewModel
+public sealed class TargetViewModel : ObservableObject
 {
     private readonly ScannedTarget _scanned;
+    private readonly Action? _selectionChanged;
+    private bool _isSelected;
+    private string _outcomeText = string.Empty;
 
     /// <param name="scanned">Taranmış hedef.</param>
-    public TargetViewModel(ScannedTarget scanned)
+    /// <param name="selectionChanged">
+    /// Seçim değiştiğinde kategorinin ve toplamların güncellenmesi için çağrılır.
+    /// </param>
+    public TargetViewModel(ScannedTarget scanned, Action? selectionChanged = null)
     {
         ArgumentNullException.ThrowIfNull(scanned);
+
         _scanned = scanned;
+        _selectionChanged = selectionChanged;
+
+        // ★ Hassas hedefler asla varsayılan işaretli gelmez (kabul kriteri 7);
+        // bu karar modelde hesaplanır, UI yalnızca gösterir.
+        _isSelected = scanned.IsSelectedByDefault;
     }
+
+    /// <summary>Taranmış hedef; seçim yürütmeye bu nesneyle girer.</summary>
+    public ScannedTarget Scanned => _scanned;
+
+    /// <summary>
+    /// Kullanıcı bu hedefi işaretledi mi? Yalnızca <see cref="CanSelect"/> ise
+    /// değiştirilebilir: ölçülemeyen hedefin ne kadar sileceği bilinmez.
+    /// </summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (!CanSelect)
+            {
+                return;
+            }
+
+            if (SetProperty(ref _isSelected, value))
+            {
+                _selectionChanged?.Invoke();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Hedef seçilebilir mi? Bulunmayan hedefte silinecek bir şey yok; ölçülemeyen
+    /// hedefte kazanç bilinmiyor, ama kullanıcı yine de deneyebilsin diye izin verilir.
+    /// </summary>
+    public bool CanSelect => _scanned.Status != ScanStatus.NotFound;
+
+    /// <summary>
+    /// Yürütme sonrası bu hedefe ne olduğu; yürütme öncesi boş. UI "silindi" ile
+    /// "atlandı" ve "guard reddetti" arasındaki farkı gösterir.
+    /// </summary>
+    public string OutcomeText
+    {
+        get => _outcomeText;
+        set
+        {
+            if (SetProperty(ref _outcomeText, value))
+            {
+                OnPropertyChanged(nameof(HasOutcome));
+            }
+        }
+    }
+
+    /// <summary>Yürütme sonucu gösterilecek mi?</summary>
+    public bool HasOutcome => OutcomeText.Length > 0;
 
     /// <summary>Hedefin adı.</summary>
     public string DisplayName => _scanned.Target.DisplayName;

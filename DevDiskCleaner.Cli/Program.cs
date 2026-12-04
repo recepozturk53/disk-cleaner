@@ -1,27 +1,33 @@
 using System.Diagnostics;
 using DevDiskCleaner.Cli;
+using DevDiskCleaner.Core.Execution;
 using DevDiskCleaner.Core.Planning;
 using DevDiskCleaner.Core.Rules;
 using DevDiskCleaner.Core.Safety;
 using DevDiskCleaner.Core.Scanning;
 
-// Faz 2 çıktısı: kural tabanlı dry-run. HİÇBİR ŞEY SİLMEZ — kuralları yükler,
-// hedefleri ölçer ve PathGuard'ın kararını gösterir. Silme Faz 3'te gelir.
+// Faz 3: varsayılan davranış hâlâ dry-run. Silme YALNIZCA --execute ile ve yalnızca
+// Safe hedeflerde yapılır; hassas hedef için ek olarak --yes-sensitive gerekir.
 
 if (args.Any(argument => argument is "-h" or "--help" or "/?"))
 {
     Console.WriteLine("""
-        DevDiskCleaner — dry-run tarayıcı (Faz 2)
+        DevDiskCleaner — tarayıcı ve temizleyici (Faz 3)
 
         Kullanım:
           ddc [--rules <dosya>] [--timeout <saniye>]
           ddc --paths <klasör> [<klasör> ...] [--timeout <saniye>]
+          ddc --execute [--yes-sensitive] [--proceed-locked] [--rules <dosya>]
 
         Varsayılan olarak gömülü kurallar + %APPDATA%\DevDiskCleaner\rules.json
-        yüklenir, hedefler taranır ve kategori bazında raporlanır.
+        yüklenir, hedefler taranır ve kategori bazında raporlanır. HİÇBİR ŞEY SİLİNMEZ.
         --paths verilirse kural yerine o klasörler taranır (Faz 1 davranışı).
 
-        Bu sürüm hiçbir şey SİLMEZ. İptal için Ctrl+C.
+        --execute: varsayılan işaretli hedefleri siler. Hassas hedefler varsayılan
+          işaretli gelmez; onları da silmek için --yes-sensitive gerekir.
+        --proceed-locked: kilitli hedeflerde atlamak yerine dener. Süreç öldürülmez.
+
+        Silme geri alınamaz; geri dönüşüm kutusuna taşınmaz. İptal için Ctrl+C.
         """);
     return 0;
 }
@@ -30,6 +36,9 @@ string? rulesPath = null;
 TimeSpan? timeout = null;
 var explicitPaths = new List<string>();
 var readingPaths = false;
+var execute = false;
+var includeSensitive = false;
+var proceedLocked = false;
 
 for (var index = 0; index < args.Length; index++)
 {
@@ -63,6 +72,21 @@ for (var index = 0; index < args.Length; index++)
             readingPaths = true;
             break;
 
+        case "--execute":
+            execute = true;
+            readingPaths = false;
+            break;
+
+        case "--yes-sensitive":
+            includeSensitive = true;
+            readingPaths = false;
+            break;
+
+        case "--proceed-locked":
+            proceedLocked = true;
+            readingPaths = false;
+            break;
+
         default:
             if (!readingPaths)
             {
@@ -84,8 +108,18 @@ Console.CancelKeyPress += (_, eventArgs) =>
     Console.WriteLine("İptal isteniyor...");
 };
 
-Console.WriteLine("DevDiskCleaner dry-run — hiçbir şey silinmeyecek.");
+Console.WriteLine(execute
+    ? "DevDiskCleaner — SİLME MODU. Silinen dosyalar geri getirilemez."
+    : "DevDiskCleaner dry-run — hiçbir şey silinmeyecek.");
 Console.WriteLine();
+
+if (execute && explicitPaths.Count > 0)
+{
+    // --paths hedefleri Sensitive + enabledByDefault:false olarak üretilir: serbest
+    // yol ölçülebilir ama silinebilir hedef sayılmaz (plan §3).
+    Console.Error.WriteLine("--execute, --paths ile birlikte kullanılamaz: serbest yol silinemez.");
+    return 2;
+}
 
 var ruleSet = explicitPaths.Count > 0
     ? AdHocRules.FromPaths(explicitPaths)
@@ -181,7 +215,85 @@ if (unreliable.Length > 0)
         $"Uyarı: {unreliable.Length} hedef tam ölçülemedi. Bu bir \"0 bayt\" sonucu değildir.");
 }
 
-return unreliable.Length > 0 || plan.Cancelled ? 1 : 0;
+if (!execute)
+{
+    return unreliable.Length > 0 || plan.Cancelled ? 1 : 0;
+}
+
+// --- Silme ---
+
+var candidates = plan.PresentTargets
+    .Where(scanned => includeSensitive
+        ? scanned.Status == ScanStatus.Ok && scanned.AllocatedBytes > 0
+        : scanned.IsSelectedByDefault)
+    .ToArray();
+
+if (candidates.Length == 0)
+{
+    Console.WriteLine("Silinecek hedef yok.");
+    return unreliable.Length > 0 ? 1 : 0;
+}
+
+var selection = new CleanupSelection(
+    candidates,
+    // Hassas hedef ancak --yes-sensitive ile seçilebildiği için yazılı onay o
+    // bayrakla verilmiş sayılır; UI'daki "SİL" kutusunun CLI karşılığı bu.
+    includeSensitive ? CleanupSelection.RequiredConfirmationWord : null,
+    proceedLocked ? LockPolicy.ProceedAnyway : LockPolicy.Skip);
+
+if (!selection.IsApproved)
+{
+    Console.Error.WriteLine(selection.RejectionReason);
+    return 2;
+}
+
+Console.WriteLine();
+Console.WriteLine($"{selection.Targets.Count} hedef silinecek · "
+    + $"tahmini kazanç {ByteFormatter.Format(selection.EstimatedAllocatedBytes)}");
+
+var journal = ExecutionJournal.CreateDefault();
+
+var runner = new CleanupRunner(
+    new FileSystemExecutor(guard, new Win32DiskUsageReader()),
+    new CommandExecutor(),
+    new PreflightChecks(guard, new RestartManagerLockDetector()),
+    journal,
+    new DriveFreeSpaceReader());
+
+var executionReport = await runner.ExecuteAsync(selection, progress: null, cancellation.Token);
+
+Console.WriteLine();
+
+foreach (var result in executionReport.Results)
+{
+    Console.WriteLine($"  {result.Target.DisplayName}: {DescribeOutcome(result)}");
+}
+
+Console.WriteLine();
+Console.WriteLine(
+    $"Boşaltıldı: {ByteFormatter.Format(executionReport.TotalFreedBytes)} · "
+    + $"{executionReport.TotalDeletedFileCount} dosya · "
+    + $"{executionReport.Elapsed.TotalSeconds:0.0} sn");
+
+Console.WriteLine(executionReport.MeasuredFreeSpaceDelta is { } measured
+    ? $"Diskte ölçülen değişim: {ByteFormatter.Format(Math.Max(measured, 0))}"
+    : "Diskte ölçülen değişim okunamadı — bu bir \"0 bayt\" sonucu değildir.");
+
+Console.WriteLine($"Günlük: {journal.Path}");
+
+if (journal.LastError is { } journalError)
+{
+    Console.Error.WriteLine($"Uyarı: günlük yazılamadı — {journalError}");
+}
+
+var problems = executionReport.Problems.ToArray();
+
+if (problems.Length > 0)
+{
+    Console.Error.WriteLine($"Uyarı: {problems.Length} hedefte sorun var (kısmi, hata veya guard reddi).");
+}
+
+return problems.Length > 0 || executionReport.Cancelled ? 1 : 0;
 
 static string Describe(ScannedTarget scanned) => scanned.Status switch
 {
@@ -205,4 +317,28 @@ static string Reasons(PathGuard guard, IEnumerable<string> paths)
     }
 
     return string.Join("; ", reasons);
+}
+
+static string DescribeOutcome(TargetExecutionResult result)
+{
+    var head = result.Outcome switch
+    {
+        CleanupOutcome.Succeeded =>
+            $"{ByteFormatter.Format(result.FreedBytes)} boşaltıldı ({result.DeletedFileCount} dosya)",
+        CleanupOutcome.PartiallySucceeded =>
+            $"kısmen temizlendi — {ByteFormatter.Format(result.FreedBytes)}, "
+            + $"{result.FailedFileCount} yol silinemedi",
+        CleanupOutcome.Skipped => "atlandı",
+        CleanupOutcome.NotFound => "yok (silinecek bir şey kalmamış)",
+        CleanupOutcome.BlockedByGuard => "GUARD REDDETTİ — silinmedi",
+        CleanupOutcome.Failed => "silinemedi",
+        CleanupOutcome.Cancelled => "iptal edildi — dokunulmadı",
+        _ => result.Outcome.ToString()
+    };
+
+    var fallback = result.UsedFallback
+        ? " · araç komutu çalışmadı, klasör elle boşaltıldı"
+        : string.Empty;
+
+    return result.Detail is null ? head + fallback : $"{head}{fallback} · {result.Detail}";
 }
