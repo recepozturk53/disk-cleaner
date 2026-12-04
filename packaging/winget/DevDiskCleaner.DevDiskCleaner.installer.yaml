@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+#
+# Winget kurulum manifesti (plan §11, Faz 6).
+#
+# ★ Scope: user — kurulum YÖNETİCİ YETKİSİ İSTEMEZ. Plan §9 gereği uygulama
+#   asInvoker başlar; yönetici yetkisi yalnızca yönetici hedefleri seçildiğinde,
+#   yardımcı süreç (DevDiskCleaner.Elevated.exe) için istenir. Per-machine kurulum
+#   uygulamayı yükseltilmiş bir klasöre koyar ve "kurulumda zaten yönetici oldum"
+#   algısı yaratır; kapı başına onay modelini zayıflatır.
+#
+# ★ InstallerSha256 her yayında yeniden hesaplanmalı. packaging/release.ps1 bunu
+#   üretilen MSI'dan hesaplayıp buraya yazar; elle doldurulmaz.
+#
+# ★ İmzasız bir kurulum paketi yayınlanmaz: disk silen bir uygulamada kullanıcının
+#   "bu kimden geldi" sorusunu cevaplayamaması kabul edilemez (publish.ps1 bunu
+#   uyarır, release.ps1 sertifika olmadan dağıtım paketi üretmez).
+
+PackageIdentifier: DevDiskCleaner.DevDiskCleaner
+PackageVersion: 0.6.0
+
+MinimumOSVersion: 10.0.19041.0
+InstallerType: wix
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/DevDiskCleaner/DevDiskCleaner/releases/download/v0.6.0/DevDiskCleaner-0.6.0-x64.msi
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    ProductCode: '{A1F4E4B2-6C3D-4E8A-9B71-7D5C2E0F3A61}'
+
+ManifestType: installer
+ManifestVersion: 1.6.0

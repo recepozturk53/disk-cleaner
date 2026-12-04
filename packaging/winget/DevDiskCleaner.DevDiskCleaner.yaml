@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
+#
+# Winget sürüm manifesti (plan §11, Faz 6).
+#
+# PackageVersion, Directory.Build.props içindeki DevDiskCleanerVersion ile AYNI
+# olmalı; packaging/release.ps1 bunu doldurur ve Tests/Packaging bunu doğrular.
+
+PackageIdentifier: DevDiskCleaner.DevDiskCleaner
+PackageVersion: 0.6.0
+DefaultLocale: tr-TR
+ManifestType: version
+ManifestVersion: 1.6.0

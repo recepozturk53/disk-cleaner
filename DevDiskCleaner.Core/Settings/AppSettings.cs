@@ -69,6 +69,31 @@ public sealed record AppSettings
     [JsonPropertyName("reportDirectory")]
     public string? ReportDirectory { get; init; }
 
+    /// <summary>
+    /// İmzalı kural güncelleme kanalının adresi (plan §11, Faz 6). Boşsa kanal
+    /// kullanılmaz ve hiçbir ağ isteği yapılmaz.
+    /// </summary>
+    /// <remarks>
+    /// ★ Yalnızca <c>https</c> kabul edilir; başka bir şema verilirse kanal
+    /// kullanılamaz olarak bildirilir. Adresi değiştirmek güvenlik kapılarını
+    /// gevşetmez: hangi adresten gelirse gelsin zarf gömülü açık anahtarla
+    /// doğrulanmak zorundadır, yani kullanıcının kendi sunucusu imzalı belge
+    /// üretemez.
+    /// </remarks>
+    [JsonPropertyName("ruleUpdateChannelUrl")]
+    public string? RuleUpdateChannelUrl { get; init; }
+
+    /// <summary>
+    /// Açılışta kural güncellemesi kontrol edilsin mi. <b>Varsayılan kapalı.</b>
+    /// </summary>
+    /// <remarks>
+    /// ★ Varsayılanın kapalı olması bilinçli: bir disk temizleyici kullanıcı
+    /// istemeden internete çıkmamalı. Açık olsa bile istekte makineye veya kullanıcıya
+    /// ait hiçbir bilgi gönderilmez.
+    /// </remarks>
+    [JsonPropertyName("checkRuleUpdatesOnStartup")]
+    public bool CheckRuleUpdatesOnStartup { get; init; }
+
     /// <summary>Varsayılan ayarlar.</summary>
     public static AppSettings Default { get; } = new();
 
@@ -92,8 +117,25 @@ public sealed record AppSettings
             1,
             MaximumParallelism),
         ReportFormat = Enum.IsDefined(ReportFormat) ? ReportFormat : Default.ReportFormat,
-        ReportDirectory = string.IsNullOrWhiteSpace(ReportDirectory) ? null : ReportDirectory
+        ReportDirectory = string.IsNullOrWhiteSpace(ReportDirectory) ? null : ReportDirectory,
+        // ★ https olmayan veya ayrıştırılamayan adres sessizce kabul edilmez: düşürülür,
+        // böylece kanal "yapılandırılmamış" olur. Yarı geçerli bir adresi tutmak,
+        // kullanıcıya kanalın çalıştığını düşündürürdü.
+        RuleUpdateChannelUrl = IsUsableChannelUrl(RuleUpdateChannelUrl)
+            ? RuleUpdateChannelUrl!.Trim()
+            : null,
+        CheckRuleUpdatesOnStartup = CheckRuleUpdatesOnStartup
+            && IsUsableChannelUrl(RuleUpdateChannelUrl)
     };
+
+    /// <summary>
+    /// Kanal adresi kullanılabilir mi: boş değil, mutlak ve <c>https</c>.
+    /// </summary>
+    /// <param name="url">Denetlenecek adres.</param>
+    public static bool IsUsableChannelUrl(string? url)
+        => !string.IsNullOrWhiteSpace(url)
+            && Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
+            && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Hedef zaman aşımını <see cref="TimeSpan" /> olarak verir.</summary>
     public TimeSpan TargetTimeout => TimeSpan.FromSeconds(TargetTimeoutSeconds);

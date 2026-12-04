@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+#
+# Winget yerel manifesti (plan §11, Faz 6).
+#
+# ★ Açıklama ne yaptığını AÇIKÇA söyler. "Diskinizi hızlandırın" gibi bir metin
+#   kullanıcıya neyin silindiğini gizler; bu uygulamanın tüm güvenlik modeli
+#   kullanıcının sonucu önceden bilmesine dayanıyor (plan §7, kabul kriteri 8).
+
+PackageIdentifier: DevDiskCleaner.DevDiskCleaner
+PackageVersion: 0.6.0
+PackageLocale: tr-TR
+Publisher: DevDiskCleaner
+PublisherUrl: https://github.com/DevDiskCleaner
+PublisherSupportUrl: https://github.com/DevDiskCleaner/DevDiskCleaner/issues
+PackageName: DevDiskCleaner
+PackageUrl: https://github.com/DevDiskCleaner/DevDiskCleaner
+License: MIT
+ShortDescription: Geliştirici makinelerindeki önbellek ve ara yapı klasörlerini ölçer, onay alarak temizler.
+Description: |-
+  DevDiskCleaner, geliştirme araçlarının biriktirdiği önbellekleri (npm, pip, uv, NuGet,
+  Cargo, Gradle, Docker, Android SDK, IDE ve tarayıcı önbellekleri) tarar, her hedefin
+  ne kadar yer kapladığını fiziksel (ayrılmış) boyutla raporlar ve yalnızca onay
+  verdiğiniz hedefleri siler.
+
+  Her hedef için neden silinmesinin güvenli olduğu ve silindiğinde ne olacağı
+  (hangi işlemin yeniden indirme veya yeniden derleme yapacağı) temizlikten önce
+  gösterilir. Veri içeren hedefler asla varsayılan seçime girmez ve ayrıca onay ister.
+
+  Hiçbir temizlik kullanıcı onayı olmadan yapılmaz; zamanlanmış veya gözetimsiz silme
+  özelliği bilinçli olarak yoktur. Yapılan her silme işlemi yerel bir günlüğe yazılır.
+Tags:
+  - cleanup
+  - disk
+  - developer-tools
+  - cache
+  - temizlik
+ReleaseNotesUrl: https://github.com/DevDiskCleaner/DevDiskCleaner/releases/tag/v0.6.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

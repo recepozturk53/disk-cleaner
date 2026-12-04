@@ -16,3 +16,17 @@ coverage/
 # Local tooling
 .idea/
 .vscode/
+
+# Yayın ve dağıtım çıktıları (Faz 6)
+publish/
+artifacts/
+
+# ★ İmza anahtarları. Özel anahtar sızarsa saldırgan kendi kural güncellemesini
+# imzalayıp her kurulumda istediği klasörü "silinebilir hedef" yapabilir.
+*.pem
+*.pfx
+*.snk
+# sign-rules.ps1 -NewKey çıktısı (RSA parametreleri, XML)
+*.key
+*-signing-key.xml
+ddc-signing-*

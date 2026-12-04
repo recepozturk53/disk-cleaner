@@ -38,14 +38,23 @@ public sealed class RuleLoader
     }
 
     /// <summary>
-    /// Varsayılan kaynak zinciri: gömülü kurallar + kullanıcı dosyası (+ verilen dosya).
+    /// Varsayılan kaynak zinciri: gömülü kurallar → imzalı güncelleme kanalı →
+    /// kullanıcı dosyası (+ verilen dosya).
     /// </summary>
+    /// <remarks>
+    /// ★ İmzalı kanal (Faz 6) kullanıcı dosyasından <b>önce</b> okunur: kullanıcının
+    /// kendi düzenlemeleri uzaktan gelen güncellemenin üstünde kalmalı. Ters sırada,
+    /// kullanıcının kapattığı bir hedef bir güncellemeyle sessizce geri açılabilirdi.
+    /// Kanal dosyasının imzası doğrulanamazsa belge kullanılmaz ve zincir gömülü
+    /// kurallarla devam eder.
+    /// </remarks>
     /// <param name="extraRulesPath"><c>--rules</c> ile verilen dosya; yoksa <c>null</c>.</param>
     public static RuleLoader CreateDefault(string? extraRulesPath = null)
     {
         var providers = new List<IRuleProvider>
         {
             new BuiltInRules(),
+            Updates.SignedRuleProvider.CreateDefault(),
             new FileRuleProvider(FileRuleProvider.DefaultUserRulesPath)
         };
 

@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  DevDiskCleaner MSI tanımı — WiX v4 (plan §11, Faz 6).
+
+  ★ perUser kurulum: MSI YÖNETİCİ YETKİSİ İSTEMEZ. Plan §9 gereği uygulama asInvoker
+    başlar ve yönetici yetkisi yalnızca yönetici hedefleri için, yardımcı süreç
+    çağrıldığı anda istenir. perMachine kurulum "kurulumda zaten yönetici oldum"
+    algısı yaratıp kapı başına onay modelini zayıflatırdı.
+
+  ★ DevDiskCleaner.Elevated.exe ana uygulamayla AYNI klasöre kurulur.
+    ElevatedProcessLauncher yardımcıyı AppContext.BaseDirectory içinde arar, PATH'te
+    değil; yanında yoksa yönetici hedefleri sessizce silinmez, atlanır.
+
+  ★ Kaldırma kullanıcı verisine DOKUNMAZ: %APPDATA%\DevDiskCleaner (kurallar, ayarlar)
+    ve %LOCALAPPDATA%\DevDiskCleaner (günlük, raporlar, kanal önbelleği) yerinde
+    kalır. Günlük, kullanıcının "ne silindi" sorusunun tek cevabı; bir kaldırma
+    işleminin bu kaydı yok etmesi kabul edilemez.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <Package Name="DevDiskCleaner"
+           Manufacturer="DevDiskCleaner"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="7C9A1E35-2B4F-49D6-8A03-4F6E1B8C5D27"
+           Language="1055"
+           Codepage="65001"
+           Scope="perUser"
+           ProductCode="A1F4E4B2-6C3D-4E8A-9B71-7D5C2E0F3A61"
+           InstallerVersion="500">
+
+    <!-- Aynı sürümün üzerine kurulum engellenmez; winget "upgrade" bunu kullanır. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="DevDiskCleaner'ın daha yeni bir sürümü zaten kurulu." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <Launch Condition="Installed OR (VersionNT &gt;= 1000)"
+            Message="DevDiskCleaner Windows 10 veya daha yenisini gerektirir." />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="CompanyFolder" Name="DevDiskCleaner">
+        <Directory Id="INSTALLFOLDER" Name="DevDiskCleaner" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ShortcutFolder" Name="DevDiskCleaner" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="DevDiskCleaner" Level="1">
+      <ComponentGroupRef Id="ApplicationFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
+      <Component Id="AppExe" Guid="D3B7F1A4-85C2-4E09-B6D8-0A5E3C7149F2">
+        <File Id="DevDiskCleanerApp"
+              Source="$(var.PublishDir)\DevDiskCleaner.App.exe"
+              KeyPath="yes" />
+      </Component>
+
+      <!-- Yardımcı süreç ana uygulamanın yanında OLMAK ZORUNDA. -->
+      <Component Id="ElevatedExe" Guid="5E2C8B96-14AD-4F7B-93C1-6B0D8A2F4E53">
+        <File Id="DevDiskCleanerElevated"
+              Source="$(var.PublishDir)\DevDiskCleaner.Elevated.exe"
+              KeyPath="yes" />
+      </Component>
+
+      <Component Id="CliExe" Guid="9A6D3F17-7E84-4B52-A0C6-2D1F5B8E36C4">
+        <File Id="DevDiskCleanerCli"
+              Source="$(var.PublishDir)\ddc.exe"
+              KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="StartMenuShortcut"
+               Directory="ShortcutFolder"
+               Guid="2F8E5C03-B47A-4D16-8E95-C3A7016B9D48">
+      <Shortcut Id="AppShortcut"
+                Name="DevDiskCleaner"
+                Description="Geliştirici önbelleklerini ölçer ve onayla temizler"
+                Target="[INSTALLFOLDER]DevDiskCleaner.App.exe"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RemoveFolder Id="RemoveShortcutFolder" On="uninstall" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\DevDiskCleaner\DevDiskCleaner"
+                     Name="installed"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+  </Package>
+
+</Wix>

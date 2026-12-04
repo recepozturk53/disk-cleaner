@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using DevDiskCleaner.Core.Reporting;
 using DevDiskCleaner.Core.Rules;
 using DevDiskCleaner.Core.Settings;
+using DevDiskCleaner.Core.Updates;
 
 namespace DevDiskCleaner.App.ViewModels;
 
@@ -22,6 +23,7 @@ public sealed class SettingsViewModel : ObservableObject
 {
     private readonly SettingsStore _store;
     private readonly RuleEditor _ruleEditor;
+    private readonly RuleUpdateService _updateService;
 
     private AppSettings _settings = AppSettings.Default;
     private string _rulesText = string.Empty;
@@ -30,23 +32,35 @@ public sealed class SettingsViewModel : ObservableObject
 
     /// <summary>Varsayılan konumları kullanan panel.</summary>
     public SettingsViewModel()
-        : this(SettingsStore.CreateDefault(), RuleEditor.CreateDefault())
+        : this(
+            SettingsStore.CreateDefault(),
+            RuleEditor.CreateDefault(),
+            RuleUpdateService.CreateDefault())
     {
     }
 
     /// <param name="store">Ayar deposu.</param>
     /// <param name="ruleEditor">Kural düzenleyici.</param>
-    public SettingsViewModel(SettingsStore store, RuleEditor ruleEditor)
+    /// <param name="updateService">İmzalı kural güncelleme servisi.</param>
+    public SettingsViewModel(
+        SettingsStore store,
+        RuleEditor ruleEditor,
+        RuleUpdateService updateService)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(ruleEditor);
+        ArgumentNullException.ThrowIfNull(updateService);
 
         _store = store;
         _ruleEditor = ruleEditor;
+        _updateService = updateService;
 
         SaveSettingsCommand = new RelayCommand(() => _ = SaveSettingsAsync(), () => !IsBusy);
         ValidateRulesCommand = new RelayCommand(() => _ = ValidateRulesAsync(), () => !IsBusy);
         SaveRulesCommand = new RelayCommand(() => _ = SaveRulesAsync(), () => !IsBusy);
+        CheckRuleUpdatesCommand = new RelayCommand(
+            () => _ = CheckRuleUpdatesAsync(),
+            () => !IsBusy && CanCheckRuleUpdates);
     }
 
     /// <summary>Ayarları kaydeder.</summary>
@@ -57,6 +71,9 @@ public sealed class SettingsViewModel : ObservableObject
 
     /// <summary>Kural metnini doğrular ve geçerliyse kaydeder.</summary>
     public RelayCommand SaveRulesCommand { get; }
+
+    /// <summary>İmzalı kural kanalını şimdi yoklar (plan §11, Faz 6).</summary>
+    public RelayCommand CheckRuleUpdatesCommand { get; }
 
     /// <summary>Doğrulama ve kaydetme iletileri.</summary>
     public ObservableCollection<string> Messages { get; } = [];
@@ -138,6 +155,91 @@ public sealed class SettingsViewModel : ObservableObject
     /// <summary>Raporların yazılacağı etkin klasör.</summary>
     public string ReportDirectory => _settings.EffectiveReportDirectory;
 
+    /// <summary>
+    /// İmzalı kural güncelleme kanalının adresi (plan §11, Faz 6). Boşsa kanal
+    /// kullanılmaz.
+    /// </summary>
+    public string RuleUpdateChannelUrl
+    {
+        get => _settings.RuleUpdateChannelUrl ?? string.Empty;
+        set
+        {
+            if (RuleUpdateChannelUrl == value)
+            {
+                return;
+            }
+
+            _settings = _settings with
+            {
+                RuleUpdateChannelUrl = string.IsNullOrWhiteSpace(value) ? null : value
+            };
+
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CanCheckRuleUpdates));
+            CheckRuleUpdatesCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    /// <summary>
+    /// Açılışta kural güncellemesi kontrol edilsin mi. Varsayılan kapalı.
+    /// </summary>
+    public bool CheckRuleUpdatesOnStartup
+    {
+        get => _settings.CheckRuleUpdatesOnStartup;
+        set
+        {
+            if (_settings.CheckRuleUpdatesOnStartup == value)
+            {
+                return;
+            }
+
+            _settings = _settings with { CheckRuleUpdatesOnStartup = value };
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>Kanal adresi kullanılabilir mi (boş değil ve https).</summary>
+    public bool CanCheckRuleUpdates
+        => AppSettings.IsUsableChannelUrl(_settings.RuleUpdateChannelUrl);
+
+    /// <summary>
+    /// Kanalı şimdi yoklar. Bu, "açılışta kontrol et" ayarından bağımsızdır:
+    /// kullanıcı ağ erişimini otomatikleştirmeden elle güncelleme alabilmeli.
+    /// </summary>
+    public async Task CheckRuleUpdatesAsync()
+    {
+        IsBusy = true;
+
+        try
+        {
+            Messages.Clear();
+
+            if (!CanCheckRuleUpdates)
+            {
+                StatusText = "Kural güncelleme adresi yok veya https değil.";
+
+                return;
+            }
+
+            // Elle kontrolde "açılışta kontrol et" ayarı aranmaz; kullanıcı
+            // düğmeye basarak zaten isteğini belirtti.
+            var result = await _updateService
+                .CheckAsync(_settings with { CheckRuleUpdatesOnStartup = true })
+                .ConfigureAwait(true);
+
+            StatusText = result.Message;
+
+            if (result.IsWarning)
+            {
+                Messages.Add("Uyarı · " + result.Message);
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     /// <summary>Düzenlenen kural JSON'u.</summary>
     public string RulesText
     {
@@ -163,6 +265,7 @@ public sealed class SettingsViewModel : ObservableObject
                 SaveSettingsCommand.RaiseCanExecuteChanged();
                 ValidateRulesCommand.RaiseCanExecuteChanged();
                 SaveRulesCommand.RaiseCanExecuteChanged();
+                CheckRuleUpdatesCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -284,6 +387,10 @@ public sealed class SettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(ReportFormat));
         OnPropertyChanged(nameof(AutoSaveReport));
         OnPropertyChanged(nameof(ReportDirectory));
+        OnPropertyChanged(nameof(RuleUpdateChannelUrl));
+        OnPropertyChanged(nameof(CheckRuleUpdatesOnStartup));
+        OnPropertyChanged(nameof(CanCheckRuleUpdates));
         OnPropertyChanged(nameof(Current));
+        CheckRuleUpdatesCommand.RaiseCanExecuteChanged();
     }
 }

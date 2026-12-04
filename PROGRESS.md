@@ -12,9 +12,9 @@ Fazları `/adim fazN` ile ilerletiyoruz; her faz `dotnet build -warnaserror` +
 | 3 | Yürütme | ✅ |
 | 4 | Detector'lar | ✅ |
 | 5 | Yükseltme ve cila | ✅ |
-| 6 | Dağıtım | ⬜ |
+| 6 | Dağıtım | ✅ |
 
-Son doğrulama: build ✅ (0 uyarı, `-warnaserror`) · test ✅ 371/371.
+Son doğrulama: build ✅ (0 uyarı, `-warnaserror`) · test ✅ 450/450.
 
 ---
 
@@ -658,3 +658,124 @@ fallback YOK**; WinSxS'e elle dokunulmaz). Her birinin `Consequence` metni
 - **`MainViewModel`/`SettingsViewModel` için birim testi yok** (Faz 2-4 gerekçesi:
   test projesi `net8.0`, yalnızca Core'a referans veriyor). Rapor üretimi, ayar
   doğrulama ve kural doğrulama mantığının tamamı Core'da ve test altında.
+
+## Faz 6 — Dağıtım ✅
+
+Çıktı: imzalanabilir dağıtım paketi (winget + MSI) ve **imzalı kural güncelleme
+kanalı** — kurallar uygulama güncellemesi gerektirmeden dağıtılabilir.
+
+### İmzalı kural kanalı (plan §11, Faz 6)
+
+- `Core/Updates/SignedRuleEnvelope.cs` — zarf: `payload` (**ham metin**) + `signature`
+  + `keyId` + `publishedAt`. Payload bilinçli olarak ayrıştırılmadan tutulur: JSON'u
+  nesneye çevirip yeniden seri hale getirmek imzayı bozar veya daha kötüsü,
+  doğrulanan bayt ile kullanılan baytı ayırır.
+- `Core/Updates/RsaRuleSignatureVerifier.cs` — RSA-SHA256/PKCS#1. Yalnızca **açık**
+  anahtar tutar; kısa anahtar (<2048 bit) ve bozuk gömülü anahtar reddedilir.
+- `Core/Updates/RuleChannelKeys.cs` — gömülü güven kökü. **Liste şimdilik boş**:
+  yayın öncesi gerçek anahtar eklenmeli. Boşken kanal çalışmaz (her belge
+  `UnknownKey`) — varsayılan güvenli tarafta.
+- `Core/Updates/SignedRuleProvider.cs` — `IRuleProvider`. İmza geçmezse
+  `RuleFormatException` → `RuleLoadIssue`; **gömülü kurallar düşmez.**
+- `Core/Updates/RuleUpdateClient.cs` — indir → imza → şema → geri alma koruması →
+  **atomik** önbellek yazımı (geçici dosya + `File.Move`). Herhangi bir kapı
+  geçilmezse diskteki dosyaya dokunulmaz.
+- `Core/Updates/HttpRuleChannelSource.cs` — yalnızca `https`, 2 MB yanıt sınırı
+  (`Content-Length`'e güvenilmez, akış da sınırlanır). İstekte kullanıcıya/makineye
+  ait hiçbir bilgi gönderilmez.
+- `Core/Updates/RuleUpdateService.cs` — ayarlara göre kontrol; anahtar yoksa veya
+  adres yoksa **istek yapılmaz**.
+- `Core/Updates/RuleUpdateStatus.cs`, `RuleUpdateResult.cs`, `SignatureVerdict.cs`,
+  `IRuleChannelSource.cs`, `IRuleSignatureVerifier.cs`,
+  `RuleChannelUnreachableException.cs`, `RuleChannelJson.cs`.
+- `Core/Rules/RuleLoader.cs` — zincir artık: gömülü → **imzalı kanal** → kullanıcı
+  dosyası → `--rules`. Kanal kullanıcı dosyasından **önce**: kullanıcının kapattığı
+  bir hedef güncellemeyle sessizce geri açılmamalı.
+- `Core/Settings/AppSettings.cs` — `ruleUpdateChannelUrl`,
+  `checkRuleUpdatesOnStartup` (**varsayılan kapalı**). `Normalized()` https olmayan
+  veya ayrıştırılamayan adresi düşürür ve kontrolü de kapatır.
+
+### Paketleme
+
+- `Directory.Build.props` — **sürümün tek kaynağı** (`DevDiskCleanerVersion` 0.6.0).
+  MSI ve winget manifestleri buradan okur; test ayrışmayı yakalar.
+- `packaging/winget/` — v1.6 üç dosyalı manifest. `Scope: user`.
+- `packaging/msi/Product.wxs` — WiX v4, **perUser**, yardımcı süreç ana uygulamanın
+  yanında. Kaldırma kullanıcı verisine (kurallar, ayarlar, **günlük**, raporlar)
+  dokunmaz.
+- `packaging/msi/build-msi.ps1` — MSI + imzalama. İmzasızken bilinçli olarak
+  **çıkış kodu 2** döner: "dağıtılabilir" ile "yerel deneme" makine tarafından
+  ayırt edilebilir olsun.
+- `packaging/release.ps1` — yayın → MSI → manifest. SHA256 **imzalı** dosyadan
+  hesaplanır. Sertifika yoksa manifest güncellenmez.
+- `tools/sign-rules.ps1` — anahtar üretme + kural imzalama. Özel anahtar depoya
+  girmez (`.gitignore`: `*.pem`, `*.pfx`, `*.snk`, `*.key`).
+
+### Arayüz
+
+- `App/ViewModels/SettingsViewModel.cs` + `App/MainWindow.xaml` — kanal adresi,
+  "açılışta kontrol et" (varsayılan kapalı) ve "şimdi denetle" düğmesi.
+  Adres https değilse onay kutusu ve düğme kapalı.
+- `Cli/Program.cs` — `--check-rule-updates`. Ayarda açıksa açılışta da yoklanır;
+  "güncelleyemedim" sessizce geçmez, stderr'e uyarı yazılır.
+
+### Testler — 450 test (Faz 5'te 371)
+
+- `Tests/Updates/RsaRuleSignatureVerifierTests.cs` (13) — doğru imza, **payload
+  değişikliği**, başka anahtarla imza, tanınmayan kimlik, boş anahtar listesi,
+  eksik payload/imza, Base64 olmayan imza, tanınmayan zarf sürümü, kısa anahtar,
+  bozuk gömülü anahtar.
+- `Tests/Updates/RuleUpdateClientTests.cs` (15) — yazma, **imza geçersizse önbelleğe
+  dokunulmaz**, aynı zaman = güncelleme yok, **geri alma reddi**, `publishedAt` yok,
+  ağ hatası, bozuk zarf, imzalı ama bozuk payload, desteklenmeyen şema, bozuk
+  önbellek, iptal, geçici dosya bırakmama, tanınmayan anahtar, **BOM**.
+- `Tests/Updates/SignedRuleProviderTests.cs` (11) — **kurcalanmış kanal gömülü
+  kuralları düşürmez**, kanal **risk düşüremez**, zorunlu güvenlik metinlerini
+  atlayamaz, kullanıcı dosyası kanalın üstünde kalır, BOM, önbellek konumu.
+- `Tests/Updates/RuleUpdateServiceTests.cs` (4) — **varsayılan ayarlarla hiçbir istek
+  yapılmaz**, kontrol kapalı, anahtar yok, http adres.
+- `Tests/Updates/ChannelWiringTests.cs` (4) — kanal gerçekten
+  `RuleLoader.CreateDefault()` zincirinde ve **doğru sırada**. Bu test olmadan tüm
+  Faz 6 kodu ölü kod olabilirdi.
+- `Tests/Updates/HttpRuleChannelSourceTests.cs` (6), `Tests/Settings/ChannelSettingsTests.cs` (11),
+  `Tests/Packaging/PackagingManifestTests.cs` (10) — sürüm senkronu, perUser,
+  yardımcı süreç pakette, kaldırma kullanıcı verisini silmez, ProductCode eşleşmesi,
+  açıklama dürüstlüğü, depoda özel anahtar yok.
+- Hiçbir test ağa çıkmaz (`IRuleChannelSource` sahtesi) ve gerçek `%APPDATA%` /
+  `%LOCALAPPDATA%` dosyalarına dokunmaz.
+
+### Bu fazda yakalanan üç hata
+
+Üçü de **imza doğru olduğu hâlde güncellemenin hiçbir kurulumda uygulanmaması**na
+yol açıyordu ve hiçbiri birim testinde görünmüyordu — imzalama aracının çıktısı
+gerçekten Core'a verilerek yakalandı:
+
+1. `ExportPkcs8PrivateKeyPem` / `ImportFromPem` yalnızca .NET Core'da var. Betik
+   Windows PowerShell 5.1'de (bu makinede kurulu tek sürüm) çöküyordu, yani
+   imzalama hiç yapılamıyordu. Anahtar artık `ToXmlString`/`FromXmlString` ile
+   tutuluyor; açık anahtarın SubjectPublicKeyInfo DER'i betikte elle kodlanıyor.
+2. `Set-Content -Encoding utf8` (PS 5.1) **BOM** yazıyor; `System.Text.Json` metinden
+   ayrıştırırken BOM'u kabul etmiyor ve zarf "geçersiz JSON" diye reddediliyordu.
+   Araç artık BOM'suz yazıyor **ve** okuyucu BOM'a toleranslı (editörden geçen dosya
+   da BOM kazanabilir). İki regresyon testi eklendi.
+3. `Get-Content -Raw` süslenmiş bir dizge döndürüyor; `ConvertTo-Json` onu dizge
+   yerine **nesne** olarak yazıyordu (`payload.value`, `payload.PSPath`, ...).
+   Artık `File::ReadAllText` kullanılıyor ve araç **kendi çıktısını okuyup**
+   alanların dizge olduğunu ve payload'ın imzalanan metinle birebir aynı olduğunu
+   doğruluyor; aksi halde zarf üretilmiyor.
+
+Ayrıca `--check-rule-updates` argümanı ilk hâlinde `index++` yapıp `readingPaths`
+sıfırlamıyordu ve ardından gelen `--paths` yutuluyordu; CLI elle çalıştırılarak
+görüldü ve düzeltildi.
+
+### Yayın öncesi yapılması gerekenler (kod değil, işlem)
+
+Bunlar bilinçli olarak kodda boş bırakıldı; doldurulmadan dağıtım yapılmamalı:
+
+1. `RuleChannelKeys.PublicKeys` — gerçek yayın anahtarı eklenmeli. Boşken kanal
+   çalışmaz (güvenli varsayılan), ama kural güncellemesi de dağıtılamaz.
+2. Kod imzalama sertifikası — `publish.ps1` / `release.ps1` `-CertificateThumbprint`
+   olmadan dağıtılabilir paket üretmez.
+3. `packaging/winget/` içindeki `InstallerUrl` / yayıncı adresleri gerçek depo ve
+   yayın adresleriyle değiştirilmeli; `release.ps1` URL ve SHA256'yı doldurur.
+4. Winget manifestleri `microsoft/winget-pkgs` deposuna PR olarak gönderilmeli.

@@ -9,21 +9,23 @@ using DevDiskCleaner.Core.Rules;
 using DevDiskCleaner.Core.Safety;
 using DevDiskCleaner.Core.Settings;
 using DevDiskCleaner.Core.Scanning;
+using DevDiskCleaner.Core.Updates;
 
-// Faz 5: varsayılan davranış hâlâ dry-run. Silme YALNIZCA --execute ile ve yalnızca
+// Faz 6: varsayılan davranış hâlâ dry-run. Silme YALNIZCA --execute ile ve yalnızca
 // Safe hedeflerde yapılır; hassas hedef için ek olarak --yes-sensitive gerekir.
 // Yönetici hedefleri ayrı yükseltilmiş süreçte çalışır ve yalnızca --elevate ile.
 
 if (args.Any(argument => argument is "-h" or "--help" or "/?"))
 {
     Console.WriteLine("""
-        DevDiskCleaner — tarayıcı ve temizleyici (Faz 5)
+        DevDiskCleaner — tarayıcı ve temizleyici (Faz 6)
 
         Kullanım:
           ddc [--rules <dosya>] [--timeout <saniye>] [--report <dosya>]
           ddc --paths <klasör> [<klasör> ...] [--timeout <saniye>]
           ddc --execute [--yes-sensitive] [--elevate] [--proceed-locked]
           ddc [--projects <klasör> ...]
+          ddc --check-rule-updates
 
         Varsayılan olarak gömülü kurallar + %APPDATA%\DevDiskCleaner\rules.json
         yüklenir, hedefler taranır ve kategori bazında raporlanır. HİÇBİR ŞEY SİLİNMEZ.
@@ -43,6 +45,11 @@ if (args.Any(argument => argument is "-h" or "--help" or "/?"))
           devreder (UAC istemi çıkar). Verilmezse o hedefler atlanır; uygulama
           kendini asla sessizce yükseltmez.
 
+        --check-rule-updates: imzalı kural kanalını yoklar (adres ayarlardan okunur).
+          Yalnızca imzası doğrulanan belge kabul edilir; doğrulanamazsa gömülü
+          kurallar olduğu gibi kalır. Ağa yalnızca bu seçenekle veya ayarda açıkça
+          izin verildiğinde çıkılır.
+
         Silme geri alınamaz; geri dönüşüm kutusuna taşınmaz. İptal için Ctrl+C.
         """);
     return 0;
@@ -58,6 +65,7 @@ var execute = false;
 var includeSensitive = false;
 var proceedLocked = false;
 var elevate = false;
+var checkRuleUpdates = false;
 string? reportPath = null;
 ReportFormat? reportFormat = null;
 
@@ -115,6 +123,12 @@ for (var index = 0; index < args.Length; index++)
 
         case "--proceed-locked":
             proceedLocked = true;
+            readingPaths = false;
+            readingProjects = false;
+            break;
+
+        case "--check-rule-updates":
+            checkRuleUpdates = true;
             readingPaths = false;
             readingProjects = false;
             break;
@@ -203,6 +217,45 @@ if (execute && explicitPaths.Count > 0)
     // yol ölçülebilir ama silinebilir hedef sayılmaz (plan §3).
     Console.Error.WriteLine("--execute, --paths ile birlikte kullanılamaz: serbest yol silinemez.");
     return 2;
+}
+
+if (checkRuleUpdates)
+{
+    // Elle istenen kontrolde ayardaki "açılışta kontrol et" anahtarı aranmaz:
+    // kullanıcı bu argümanı yazarak zaten isteğini belirtti. Adres yoksa veya
+    // https değilse istek yapılmaz.
+    var updateResult = await RuleUpdateService
+        .CreateDefault()
+        .CheckAsync(settings with { CheckRuleUpdatesOnStartup = true }, cancellation.Token);
+
+    if (updateResult.IsWarning)
+    {
+        Console.Error.WriteLine($"kural güncelleme uyarısı · {updateResult.Message}");
+    }
+    else
+    {
+        Console.WriteLine($"kural güncelleme · {updateResult.Message}");
+    }
+
+    Console.WriteLine();
+}
+else if (settings.CheckRuleUpdatesOnStartup)
+{
+    var updateResult = await RuleUpdateService
+        .CreateDefault()
+        .CheckAsync(settings, cancellation.Token);
+
+    if (updateResult.IsWarning)
+    {
+        // "Güncelleyemedim" sessizce geçmez; kullanıcı eski kurallarla çalıştığını bilmeli.
+        Console.Error.WriteLine($"kural güncelleme uyarısı · {updateResult.Message}");
+        Console.WriteLine();
+    }
+    else if (updateResult.CacheChanged)
+    {
+        Console.WriteLine($"kural güncelleme · {updateResult.Message}");
+        Console.WriteLine();
+    }
 }
 
 var ruleSet = explicitPaths.Count > 0

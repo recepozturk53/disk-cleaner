@@ -1,0 +1,22 @@
+<Project>
+
+  <!--
+    Sürüm ve yayıncı bilgisinin tek kaynağı (plan §11, Faz 6).
+
+    ★ Winget manifesti, MSI ve ikilinin sürümü AYNI yerden gelmeli. Üç yerde elle
+    tutulan sürüm numarası kaçınılmaz olarak ayrışır; o noktada kullanıcı "hangi
+    sürümü kurdum" sorusunu, destek de "bu kayıt hangi yapıdan geldi" sorusunu
+    cevaplayamaz. packaging/release.ps1 ve testler bu değeri buradan okur.
+  -->
+  <PropertyGroup>
+    <DevDiskCleanerVersion>0.6.0</DevDiskCleanerVersion>
+    <Version>$(DevDiskCleanerVersion)</Version>
+    <AssemblyVersion>$(DevDiskCleanerVersion).0</AssemblyVersion>
+    <FileVersion>$(DevDiskCleanerVersion).0</FileVersion>
+    <InformationalVersion>$(DevDiskCleanerVersion)</InformationalVersion>
+    <Company>DevDiskCleaner</Company>
+    <Product>DevDiskCleaner</Product>
+    <Authors>DevDiskCleaner</Authors>
+  </PropertyGroup>
+
+</Project>
